@@ -253,7 +253,7 @@ describe('local file fetch', () => {
   interface ReadCall {
     filePath: string;
     success?: (result: { data: string | ArrayBuffer }) => void;
-    fail?: (error: { errMsg?: string; errno?: number }) => void;
+    fail?: (error: unknown) => void;
   }
 
   interface FakeWx {
@@ -265,7 +265,10 @@ describe('local file fetch', () => {
   }
 
   /** A wx whose file system manager serves `files` and whose request records URLs. */
-  function localWx(files: Record<string, string | ArrayBuffer> = {}): {
+  function localWx(
+    files: Record<string, string | ArrayBuffer> = {},
+    missing: unknown = { errMsg: 'readFile:fail file not found', errno: 1300002 },
+  ): {
     wx: FakeWx;
     reads: string[];
     requests: string[];
@@ -286,7 +289,7 @@ describe('local file fetch', () => {
             reads.push(options.filePath);
             const data = files[options.filePath];
             if (data === undefined) {
-              options.fail?.({ errMsg: 'readFile:fail file not found', errno: 1300002 });
+              options.fail?.(missing);
               return;
             }
             options.success?.({ data });
@@ -381,6 +384,32 @@ describe('local file fetch', () => {
     expect(requests).toEqual([]);
   });
 
+  it('adds the not-found hint when the host omits errno', async () => {
+    // The devtools report a missing package file as `{ errMsg }` only.
+    const { wx } = localWx({}, { errMsg: 'readFile:fail assets/missing.glb not found' });
+    const error = await createFetch(wx as never, { localFiles: true })('assets/missing.glb')
+      .then(() => null, (reason: unknown) => reason as Error);
+    expect(error?.message).toContain('readFile:fail assets/missing.glb not found');
+    expect(error?.message).toContain('code package paths start at the project root');
+  });
+
+  it('keeps the not-found hint when the host passes a string', async () => {
+    // Some Android builds pass the raw failure string instead of an object.
+    const { wx } = localWx({}, 'readFile:fail no such file "assets/missing.glb"');
+    const error = await createFetch(wx as never, { localFiles: true })('assets/missing.glb')
+      .then(() => null, (reason: unknown) => reason as Error);
+    expect(error?.message).toContain('no such file');
+    expect(error?.message).toContain('code package paths start at the project root');
+  });
+
+  it('does not claim not-found for an unrelated read error', async () => {
+    const { wx } = localWx({}, { errMsg: 'readFile:fail permission denied' });
+    const error = await createFetch(wx as never, { localFiles: true })('assets/a.glb')
+      .then(() => null, (reason: unknown) => reason as Error);
+    expect(error?.message).toContain('permission denied');
+    expect(error?.message).not.toContain('code package paths start at the project root');
+  });
+
   it('refuses anything but GET', async () => {
     const { wx, reads } = localWx({ 'a.glb': bin(1) });
     const fetch = createFetch(wx as never, { localFiles: true });
@@ -456,42 +485,80 @@ describe('local file fetch', () => {
   it('reports a failed local XHR read through onerror', async () => {
     const { wx } = localWx();
     const xhr = newXhr(wx, { localFiles: true });
-    const errors: unknown[] = [];
-    xhr.onerror = (error) => { errors.push(error); };
+    const errors: Array<{ message?: string; error?: Error }> = [];
+    xhr.onerror = (event) => { errors.push(event as { message?: string; error?: Error }); };
     xhr.open('GET', 'assets/missing.glb');
     xhr.send();
     await tick();
     expect(xhr.status).toBe(0);
     expect(xhr.readyState).toBe(4);
-    expect((errors[0] as Error).message).toContain('local file read failed');
+    // The inline handler receives the event, not the bare Error: keep both the
+    // message and the error reachable for handlers written against either shape.
+    expect(errors[0]?.message).toContain('local file read failed');
+    expect(errors[0]?.error).toBeInstanceOf(Error);
   });
 
   it('refuses a non-GET local XHR', async () => {
     const { wx, reads } = localWx({ 'a.glb': bin(1) });
     const xhr = newXhr(wx, { localFiles: true });
-    const errors: unknown[] = [];
-    xhr.onerror = (error) => { errors.push(error); };
+    const errors: Array<{ message?: string }> = [];
+    xhr.onerror = (event) => { errors.push(event as { message?: string }); };
     xhr.open('POST', 'a.glb');
     xhr.send();
     await tick();
-    expect((errors[0] as Error).message).toContain('only supports GET');
+    expect(errors[0]?.message).toContain('only supports GET');
     expect(reads).toEqual([]);
   });
 
-  it('does not fire load after abort()', async () => {
+  it('fires inline and listener load exactly once', async () => {
+    const { wx } = localWx({ 'a.glb': bin(1) });
+    const xhr = newXhr(wx, { localFiles: true });
+    let inlineLoads = 0;
+    let listenerLoads = 0;
+    let progress = 0;
+    xhr.onload = () => { inlineLoads++; };
+    xhr.addEventListener('load', () => { listenerLoads++; });
+    xhr.addEventListener('progress', () => { progress++; });
+    xhr.open('GET', 'a.glb');
+    xhr.send();
+    await tick();
+    expect(inlineLoads).toBe(1);
+    expect(listenerLoads).toBe(1);
+    expect(progress).toBe(1);
+  });
+
+  it('fires inline and listener error exactly once', async () => {
+    const { wx } = localWx();
+    const xhr = newXhr(wx, { localFiles: true });
+    let inlineErrors = 0;
+    let listenerErrors = 0;
+    xhr.onerror = (event) => {
+      inlineErrors++;
+      expect((event as { message?: string }).message).toContain('local file read failed');
+    };
+    xhr.addEventListener('error', () => { listenerErrors++; });
+    xhr.open('GET', 'assets/missing.glb');
+    xhr.send();
+    await tick();
+    expect(inlineErrors).toBe(1);
+    expect(listenerErrors).toBe(1);
+  });
+
+  it('does not fire load after abort(), and aborts exactly once', async () => {
     const { wx } = localWx({ 'a.glb': bin(1) });
     const xhr = newXhr(wx, { localFiles: true });
     let loads = 0;
-    let aborts = 0;
+    let inlineAborts = 0;
+    let listenerAborts = 0;
     xhr.onload = () => { loads++; };
-    xhr.onabort = () => { aborts++; };
+    xhr.onabort = () => { inlineAborts++; };
+    xhr.addEventListener('abort', () => { listenerAborts++; });
     xhr.open('GET', 'a.glb');
     xhr.send();
     xhr.abort();
     await tick();
-    // `onabort` is notified directly and again through `dispatchEvent`, which
-    // also runs inline handlers; what matters is that no load follows.
-    expect(aborts).toBeGreaterThan(0);
+    expect(inlineAborts).toBe(1);
+    expect(listenerAborts).toBe(1);
     expect(loads).toBe(0);
   });
 

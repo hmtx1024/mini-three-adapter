@@ -62,7 +62,7 @@
 | `Blob` / `URL.createObjectURL` / `URL.revokeObjectURL` | 直接返回 `data:` URI（无注册表，`revoke` 为 no-op） | ✅ 真机验证（Android / 基础库 3.18.0，1.77 MB URI） |
 | `URL` 构造 / 相对路径解析 | `MiniURL` | ✅ |
 | `TextEncoder` / `TextDecoder` / `atob` / `btoa` | `polyfills/text-encoding.ts` | ✅ |
-| `fetch` / `XMLHttpRequest` / `AbortController` | `wx.request` 桥接；`fetchLocalFiles`（opt-in）让非网络 URL 走 `wx.getFileSystemManager().readFile`（[ADR-0016](./adr/0016-local-file-fetch.md)） | 🟡 单元级，真机网络待验证 |
+| `fetch` / `XMLHttpRequest` / `AbortController` | `wx.request` 桥接；`fetchLocalFiles`（opt-in）让非网络 URL 走 `wx.getFileSystemManager().readFile`（[ADR-0016](./adr/0016-local-file-fetch.md)）；宿主 `fail` 形态归一，XHR 行内回调单次投递 | 🟡 网络待真机验证；本地文件错误归一与 XHR 回调单发已通过开发者工具 + Android 真机（2026-12-11，`three@0.187.0` / 基础库 `3.18.2`） |
 | `Request` / `Headers` / `Response` + `fetch(Request)` | `polyfills/network.ts` 的 `MiniRequest` / `MiniHeaders` / `MiniResponse`（[ADR-0014](./adr/0014-fetch-api-shims.md)） | ✅ 单元级；three r152+ `FileLoader` 的硬依赖，缺失时所有 loader 报 `Request is not defined` |
 | `AudioContext` | 宿主原生优先，其次 `wx.createWebAudioContext` 的构造器包装 | 🟡 单元级（`new AudioContext()` 可用） |
 | `requestAnimationFrame` / `cancelAnimationFrame` | `FrameScheduler` | ✅ |
@@ -86,7 +86,7 @@
 | `loader_*` | GLTF / DRACO / KTX2 / OBJ / FBX | ⬜ 未回归 | `FileLoader` 的 Fetch API 依赖已补齐（ADR-0014）；**包内本地文件**需显式开启 `fetchLocalFiles`（默认 `false`，ADR-0016），开启后 `loader.load('assets/a.glb')` 直接可用。DRACO / KTX2 另需 Worker（`scope.Worker` 目前为 `undefined`） |
 | `postprocessing_*` | EffectComposer / bloom / SSAO | ⬜ 未回归 | 注意深度缓冲与 render target 尺寸 |
 | `animation_*` / `physics_*` | 骨骼动画 / wasm 物理 | ⬜ 未回归 | 涉及 wasm 资源预下载 |
-| 基础渲染 | `examples/wechat-minigame`、`wechat-miniprogram`、`h5` | ✅ 单元级 | 156 个 Vitest 用例覆盖画布、事件、作用域、插件 |
+| 基础渲染 | `examples/wechat-minigame`、`wechat-miniprogram`、`h5` | ✅ 单元级 | 161 个 Vitest 用例覆盖画布、事件、作用域、插件 |
 
 每回归一条，在本表追加：`场景 id | three 版本 | 基础库 | 设备 | 结果 | 失败原因 | 新增 polyfill`。
 
@@ -102,4 +102,4 @@
 8. 图片事件桥接依赖宿主投递事件。真正的 `load`/`error` 拿不到时（宿主三种入口全无，或接受了 `onload` 却永不调用），一律在 **2s** 内由 watchdog 给出终态：`complete` 为真则派发 `load`，否则派发 `error` 并 `warnOnce('image-events-timeout', …, { path, src })`。这意味着 >2s 才能解码完的网络大图会被判失败，包内纹理不受影响。宿主「触发时读属性」（ADR-0011）与「`src` 为数据属性」（ADR-0012）的形态由访问器恒回桥接与完全直通分别保证。对象 URL 现为 `data:` URI，数据属性宿主可直接加载（0.1.10 真机验证）。`runtime.dispose()` 会清空所有未触发的 watchdog / 轮询定时器。
 9. `scope.Worker` 为 `undefined`（小游戏只有 `wx.createWorker(path)`），且 DRACO / KTX2 用 `URL.createObjectURL` 产生 `data:` worker 源——因此这两个 decoder 目前不可用，需要后续的 Worker shim。
 10. `MiniResponse` 没有流式 `body`，three `FileLoader` 的下载进度回调（依赖 `response.body.getReader()`）不会触发。
-11. 包内 / 本地文件读取是 **opt-in**（`fetchLocalFiles`，默认 `false`，ADR-0016）：只支持 GET，`readFile` 一次读进内存、单文件上限 100 MB，`content-type` 按扩展名推断，含 `..` 的路径会被拒绝。`data:` / `blob:` URL 不走文件系统，仍由 `wx.request` 处理（会失败）。
+11. 包内 / 本地文件读取是 **opt-in**（`fetchLocalFiles`，默认 `false`，ADR-0016）：只支持 GET，`readFile` 一次读进内存、单文件上限 100 MB，`content-type` 按扩展名推断，含 `..` 的路径会被拒绝。`data:` / `blob:` URL 不走文件系统，仍由 `wx.request` 处理（会失败）。宿主 `readFile` 的 `fail` 形态并不统一（`{ errno, errMsg }` / 只有 `errMsg` / 裸字符串 / `Error`），适配层归一后 not-found 才稳定追加「包内路径从项目根写起」提示。

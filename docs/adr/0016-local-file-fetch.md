@@ -12,14 +12,14 @@
 
 - 路径从项目根目录写起，`/a/b/c` 与 `a/b/c` 都合法，`./a/b/c`、`../a/b/c` 不合法；代码包文件只读；
 - 本地文件是 `{{协议名}}://文件路径`，iOS / Android 上协议名是 `wxfile`，开发者工具上是 `http`（即 `http://usr/…`、`http://tmp_xxx/…`）；
-- `readFile` 不传 `encoding` 时返回 `ArrayBuffer`，单个文件上限 100 MB，`fail` 回调带 `errMsg` / `errno`（`1300002` = 文件不存在）。
+- `readFile` 不传 `encoding` 时返回 `ArrayBuffer`，单个文件上限 100 MB，`fail` 回调**通常**带 `errMsg` / `errno`（`1300002` = 文件不存在）。实测宿主并不统一：开发者工具只给 `{ errMsg }`（无 `errno`），部分 Android 直接给裸字符串，个别版本给 `Error`。
 
 ## 决策
 
 1. **哪些 URL 算本地**：无 scheme（`assets/a.glb`、`/assets/a.glb`、`./a.glb`）、`wxfile:`，以及开发者工具形态的 `http://usr/…` / `http://tmp_xxx/…`。其它 `http(s)://` 主机、协议相对的 `//host/path`、`data:`、`blob:` 与任何其它 scheme 一律留在原来的 `wx.request` / 原生 `fetch` 路径——它们今天怎么失败，改动后还怎么失败。
 2. **opt-in，默认 `false`**：`RuntimeOptions.fetchLocalFiles` / `CreateFetchOptions.localFiles`。开启后 `scope.fetch` 与 `scope.XMLHttpRequest` 都走文件系统；宿主没有 `wx.getFileSystemManager()`（H5、自定义平台）时不拦截、保持旧路径，并 `warnOnce` 一次说明开关没生效。
 3. **路径归一**：丢弃 `?query` / `#fragment`、解码百分号转义、折叠 `.` 与空段；`..` 在「从项目根算起」的规则下无法解析，直接以可操作错误拒绝（提示改用根相对路径或 `localFiles.base`），绝不静默换成别的路径。`localFiles.base` 只作用于相对路径，以 `/` 开头的路径仍从项目根读。
-4. **只支持 GET**：`readFile` 没有上传语义，非 GET 以 `TypeError` 拒绝。成功响应是 `200 OK` + `content-type`（按扩展名推断，未知为 `application/octet-stream`）+ `content-length`；宿主 `fail` 映射为 rejected promise，`errno 1300002` 时附带「包内路径从项目根写起、`./` 与 `../` 不合法」的提示。
+4. **只支持 GET**：`readFile` 没有上传语义，非 GET 以 `TypeError` 拒绝。成功响应是 `200 OK` + `content-type`（按扩展名推断，未知为 `application/octet-stream`）+ `content-length`；宿主 `fail` 映射为 rejected promise；错误原因按 `errno` / `errMsg` / `Error.message` / 裸字符串归一，not-found（`errno 1300002` 或文案命中）时附带「包内路径从项目根写起、`./` 与 `../` 不合法」的提示，`permission denied` 等无关错误不误加。
 5. **abort**：`readFile` 不可取消，因此 signal 已 abort 时直接以 `AbortError` 拒绝；读取过程中 abort 则以 `AbortError` 结算并丢弃迟到的结果。XHR 的 `abort()` 之后不再补发 `load` / `error`（`settled` 闸门，网络路径同样受益）。
 
 ## 理由
@@ -56,7 +56,7 @@
 
 ## 验证方式
 
-- `tests/polyfills.test.ts`（`local file fetch`）：opt-in 读取与响应头、默认仍走 `wx.request`、本地 / 网络 URL 分类表、路径归一、`base`、`..` 拒绝、缺失文件的错误文案、非 GET 拒绝、abort（之前 / 之中）、`MiniRequest` 输入、无文件系统管理器时回落、XHR 文本 / 二进制 / 失败 / 非 GET / abort、默认 XHR 仍走 `wx.request`。
+- `tests/polyfills.test.ts`（`local file fetch`）：opt-in 读取与响应头、默认仍走 `wx.request`、本地 / 网络 URL 分类表、路径归一、`base`、`..` 拒绝、缺失文件的错误文案（含宿主省略 `errno`、传裸字符串、无关错误不误加提示）、非 GET 拒绝、abort（之前 / 之中）、`MiniRequest` 输入、无文件系统管理器时回落、XHR 文本 / 二进制 / 失败 / 非 GET / abort、行内与 `addEventListener` 回调恰好一次、默认 XHR 仍走 `wx.request`。
 - `tests/runtime.test.ts`（`package file fetch`）：`fetchLocalFiles: true` 时 `scope.fetch(new scope.Request('assets/a.glb'))` 读包内文件；默认仍走 `wx.request`；宿主缺 `getFileSystemManager` 时 `warnOnce` 一次并保持旧路径。
 - `tests/helpers/mock-wx.ts`：模拟文件系统管理器（`__files` / `__reads`）与请求记录（`__requests`）。
 - 真机：包内 GLB + 外部贴图 / `.bin` 的 loader 回归仍待做，见 `docs/11` 的 `loader_*` 行。

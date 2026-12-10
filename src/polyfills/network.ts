@@ -11,7 +11,7 @@
  * fails for anything that is not an http(s) URL. With `localFiles` enabled
  * those URLs go through the host file system instead (see `CreateFetchOptions`).
  */
-import type { WxFileSystemError, WxFileSystemManager, WxLike } from '../platforms/wx-types';
+import type { WxFileSystemManager, WxLike } from '../platforms/wx-types';
 import { MiniBlob } from './blob-url';
 import { MiniDOMException, MiniEventTarget, MiniProgressEvent } from './event';
 import { MiniTextDecoder, MiniTextEncoder } from './text-encoding';
@@ -437,10 +437,23 @@ function resolveLocalFilePath(url: string, base: string | undefined): string {
   return base ? `${base.replace(/\/+$/, '')}/${tail}` : tail;
 }
 
-function localReadError(filePath: string, error: WxFileSystemError | undefined): Error {
-  const errno = typeof error?.errno === 'number' ? error.errno : undefined;
-  const reason = error?.errMsg ?? (errno !== undefined ? `errno ${errno}` : 'unknown error');
-  const hint = errno === 1300002
+function localReadError(filePath: string, error: unknown): Error {
+  const record = typeof error === 'object' && error !== null ? error as Record<string, unknown> : undefined;
+  const errno = typeof record?.errno === 'number' ? record.errno : undefined;
+  // Hosts are inconsistent here: Android can pass the raw string, the devtools
+  // an `{ errMsg }` object without `errno`, and some versions an `Error`.
+  const reported = typeof error === 'string'
+    ? error
+    : typeof record?.errMsg === 'string'
+      ? record.errMsg
+      : typeof record?.message === 'string'
+        ? record.message
+        : undefined;
+  const reason = reported ?? (errno !== undefined ? `errno ${errno}` : 'unknown error');
+  // `errno` 1300002 is the documented "not found", but the devtools omit it.
+  // Match the message too, otherwise a plain missing file loses the hint.
+  const notFound = errno === 1300002 || /(?:not found|no such file|does not exist)/i.test(reason);
+  const hint = notFound
     ? ' (not found: code package paths start at the project root, and "./" / "../" are not valid there)'
     : '';
   return new Error(`[mini-three-adapter] local file read failed: ${filePath} — ${reason}${hint}`);
@@ -694,7 +707,8 @@ export class MiniXMLHttpRequest extends MiniEventTarget {
     if (this.settled) return;
     this.settled = true;
     this.readyState = 4;
-    this.onabort?.({ type: 'abort' });
+    // `dispatchEvent` already runs the inline `onabort` handler; calling it
+    // here too delivered every inline callback twice.
     this.dispatchEvent({ type: 'abort', target: this });
   }
 
@@ -728,7 +742,8 @@ export class MiniXMLHttpRequest extends MiniEventTarget {
     this.readyState = 4;
     this.onreadystatechange?.({ type: 'readystatechange' });
     this.dispatchEvent(new MiniProgressEvent('progress', { loaded: buffer.byteLength, total: buffer.byteLength, lengthComputable: true }));
-    this.onload?.({ type: 'load' });
+    // The inline `onload` is delivered by `dispatchEvent` exactly once. The
+    // target / status remain on the event for handlers that read them.
     this.dispatchEvent({ type: 'load', target: this });
     this.dispatchEvent({ type: 'loadend', target: this });
   }
@@ -738,8 +753,9 @@ export class MiniXMLHttpRequest extends MiniEventTarget {
     this.settled = true;
     this.status = 0;
     this.readyState = 4;
-    this.onerror?.(error);
-    this.dispatchEvent({ type: 'error', target: this });
+    // Keep the error reachable from the event so inline handlers that used to
+    // read `.message` still work; `dispatchEvent` performs the inline call.
+    this.dispatchEvent({ type: 'error', target: this, error, message: error.message });
     this.dispatchEvent({ type: 'loadend', target: this });
   }
 }

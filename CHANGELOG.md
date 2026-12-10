@@ -2,6 +2,23 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与语义化版本。
 
+## [0.1.14] - 2026-12-11
+
+0.1.13 的补丁版本：包内文件错误提示与 XHR 重复回调。**无公开 API 签名变化**；`MiniXMLHttpRequest` 行内 `onerror` 从收到裸 `Error` 改为收到事件对象（保留 `error` / `message`），与 `onload` / `onabort` 的行内语义一致。
+
+### Fixed
+
+- **包内文件缺失时错误提示不完整**。`localReadError()` 此前只在 `errno === 1300002` 时追加「包内路径从项目根写起、`./` / `../` 不合法」；开发者工具只返回 `{ errMsg }`、部分 Android 直接返回字符串，`errno` 缺失导致提示丢失，甚至把原因显示成 `unknown error`。现在归一 `errno` / `errMsg` / `Error.message` / 裸字符串四种宿主形态，并在 `errno 1300002` 或消息命中 not-found 文案时追加提示；`permission denied` 等无关错误不会误加提示。
+- **`MiniXMLHttpRequest` 行内 `onload` / `onabort` / `onerror` 触发两次**。`MiniEventTarget.dispatchEvent()` 末尾已经调用行内 `on<type>`，XHR 又手动调用了一次；现在删除手动调用，所有终态事件统一由 `dispatchEvent` 投递一次。`abort()` 之后迟到的 `load` / `error` 仍被 `settled` 拦截；行内 `onerror` 的事件对象保留 `error` 与 `message`，读取 `event.message` 的既有代码不受影响。
+
+### Tests
+
+- 用例从 156 增至 161：`tests/polyfills.test.ts` 覆盖宿主省略 `errno`、宿主传裸字符串、非 not-found 错误不误加提示，以及 XHR 行内 / `addEventListener` 的 `load`、`error`、`abort` 恰好一次（`progress` 一次、abort 后无迟到 `load`）。原 abort 用例由「大于 0」收紧为「恰好 1 次」。
+
+### Docs
+
+- `docs/03`、`docs/04`、`docs/06`、`docs/11` 同步宿主 `readFile` 失败形态差异、XHR 行内回调单发与 `onerror` 事件形状。
+
 ## [0.1.13] - 2026-12-10
 
 批次 B：包内 / 本地文件 fetch。**无破坏性变更**：新增能力默认关闭（`fetchLocalFiles: false`），公开接口只新增可选参数与可选类型。

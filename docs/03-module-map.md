@@ -20,7 +20,7 @@
 | `src/polyfills/event.ts` | W3C 事件系统，`patchEventTarget` 把方法绑到内部载体但把 `this` / `event.target` / `currentTarget` 转发给宿主元素；`dispatchEvent` 只对 `MiniEvent` 写 `target`（真实 DOM 事件只读，ADR-0010）；`addEventListener` 按 `(type, listener, capture)` 去重 | `MiniEvent`、`MiniPointerEvent`、`MiniMouseEvent`、`MiniEventTarget`、`patchEventTarget`、`MiniDOMException` | 事件字段缺失（如 controls 读 `movementX`）、`onxxx` 内联处理器、监听器拿不到事件目标 | `pointer.ts`、`dom.ts`；`tests/polyfills.test.ts`、`tests/event-dispatch.test.ts` |
 | `src/polyfills/blob-url.ts` | Blob / URL / base64 / URL 相对解析；`createObjectURL` 直接返回 `data:` URI（[ADR-0013](./adr/0013-object-url-data-uri.md)） | `MiniBlob`、`MiniURL`、`bytesToBase64`、`resolveUrl` | `createObjectURL` 的返回格式（`data:` 直返）、URL 解析边界 | `image.ts`（不再消费对象 URL）、`tests/polyfills.test.ts` |
 | `src/polyfills/text-encoding.ts` | `atob`/`btoa`/`TextEncoder`/`TextDecoder` | 同名 | 编码边界、BOM、utf-16 | `network.ts`、`blob-url.ts`；`tests/polyfills.test.ts` |
-| `src/polyfills/network.ts` | `fetch`、`XMLHttpRequest`、`AbortController`，以及 Fetch API 三件套 `MiniHeaders` / `MiniRequest` / `MiniResponse`；`createFetch` 接受 `string \| MiniRequest \| { url, method, headers, body, signal }`（[ADR-0014](./adr/0014-fetch-api-shims.md)）；`localFiles` 开启后非网络 URL 走 `wx.getFileSystemManager().readFile`（URL 分类、路径归一、GET-only、abort，[ADR-0016](./adr/0016-local-file-fetch.md)） | `createFetch`、`createXMLHttpRequestFactory`、`MiniAbortController`、`MiniHeaders`、`MiniRequest`、`MiniResponse`、`CreateFetchOptions`、`LocalFileOptions` | `wx.request` 返回结构差异、进度事件、loader 的 `new Request(...)` 形态、包内 / 本地文件读取 | `runtime.ts` 的 scope 组装（`fetchLocalFiles`）、`scope.ts`（三个名字不进 `GLOBAL_KEYS`）、`scope-rewrite.ts`（改写名单）、`platforms/wx-types.ts`（文件系统类型）；`tests/polyfills.test.ts` |
+| `src/polyfills/network.ts` | `fetch`、`XMLHttpRequest`、`AbortController`，以及 Fetch API 三件套 `MiniHeaders` / `MiniRequest` / `MiniResponse`；`createFetch` 接受 `string \| MiniRequest \| { url, method, headers, body, signal }`（[ADR-0014](./adr/0014-fetch-api-shims.md)）；`localFiles` 开启后非网络 URL 走 `wx.getFileSystemManager().readFile`（URL 分类、路径归一、GET-only、abort、宿主 `fail` 形态归一，[ADR-0016](./adr/0016-local-file-fetch.md)）；XHR 行内 `onload` / `onabort` / `onerror` 统一由 `dispatchEvent` 单次投递 | `createFetch`、`createXMLHttpRequestFactory`、`MiniAbortController`、`MiniHeaders`、`MiniRequest`、`MiniResponse`、`CreateFetchOptions`、`LocalFileOptions` | `wx.request` 返回结构差异、进度事件、loader 的 `new Request(...)` 形态、包内 / 本地文件读取 | `runtime.ts` 的 scope 组装（`fetchLocalFiles`）、`scope.ts`（三个名字不进 `GLOBAL_KEYS`）、`scope-rewrite.ts`（改写名单）、`platforms/wx-types.ts`（文件系统类型）；`tests/polyfills.test.ts` |
 
 > 约束：polyfills 不得 import `core/*`，不得读取 `globalThis.wx`。
 
@@ -94,7 +94,7 @@
 
 ## 3.8 修改后必做
 
-1. `npm run check`（typecheck + 156 例单测 + tsup 构建）。
+1. `npm run check`（typecheck + 161 例单测 + tsup 构建）。
 2. 更新本表（若职责变化）、`docs/04-api-reference.md`（若导出变化）、`CHANGELOG.md`。
 3. 若触及架构不变量，新增或修订 `docs/adr/*.md`。
 4. 若新增了平台能力，更新 `docs/11-compat-matrix.md`。
