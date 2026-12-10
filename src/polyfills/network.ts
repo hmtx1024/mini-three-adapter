@@ -1,12 +1,17 @@
 /**
- * fetch / XMLHttpRequest backed by `wx.request`.
+ * fetch / XMLHttpRequest backed by `wx.request`, optionally by
+ * `wx.getFileSystemManager().readFile` for non-network URLs.
  *
  * three's FileLoader (r152+) does not call `fetch(url)`: it builds
  * `new Request(url, { headers: new Headers(...) })` and calls `fetch(request)`.
  * A mini game has neither `Request` nor `Headers`, so the scope provides the
  * shims below and `fetch` accepts a request-like object as well as a string.
+ *
+ * `wx.request` cannot read package or local files, so `loader.load('a.glb')`
+ * fails for anything that is not an http(s) URL. With `localFiles` enabled
+ * those URLs go through the host file system instead (see `CreateFetchOptions`).
  */
-import type { WxLike } from '../platforms/wx-types';
+import type { WxFileSystemError, WxFileSystemManager, WxLike } from '../platforms/wx-types';
 import { MiniBlob } from './blob-url';
 import { MiniDOMException, MiniEventTarget, MiniProgressEvent } from './event';
 import { MiniTextDecoder, MiniTextEncoder } from './text-encoding';
@@ -15,6 +20,7 @@ import { MiniTextDecoder, MiniTextEncoder } from './text-encoding';
 export interface MiniAbortSignalLike {
   readonly aborted: boolean;
   addEventListener?(type: string, listener: () => void): void;
+  removeEventListener?(type: string, listener: () => void): void;
 }
 
 /** Anything that can seed a header list: a record, a `MiniHeaders`, a host `Headers`, entry pairs. */
@@ -307,6 +313,193 @@ function abortError(): Error {
   return new MiniDOMException('The operation was aborted.', 'AbortError');
 }
 
+// --- local files -----------------------------------------------------------
+
+/** How non-network URLs are turned into host file system paths. */
+export interface LocalFileOptions {
+  /**
+   * Directory prepended to relative paths (`a.glb` → `<base>/a.glb`), e.g.
+   * `wx.env.USER_DATA_PATH` for downloaded assets. A path that starts with `/`
+   * is always read from the project root and ignores this. Default: the code
+   * package root, i.e. paths are used as they are.
+   */
+  base?: string;
+}
+
+export interface CreateFetchOptions {
+  /**
+   * Read non-network URLs (package paths, `wxfile://`, `http://usr/`,
+   * `http://tmp_*`) through `wx.getFileSystemManager().readFile` instead of
+   * `wx.request`, which rejects them. Default `false`: every URL keeps its old
+   * route, so nothing that works today changes.
+   */
+  localFiles?: boolean | LocalFileOptions;
+}
+
+const MIME_BY_EXTENSION: Record<string, string> = {
+  json: 'application/json',
+  glb: 'model/gltf-binary',
+  gltf: 'model/gltf+json',
+  bin: 'application/octet-stream',
+  drc: 'application/octet-stream',
+  basis: 'application/octet-stream',
+  ktx2: 'image/ktx2',
+  wasm: 'application/wasm',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  svg: 'image/svg+xml',
+  obj: 'text/plain',
+  mtl: 'text/plain',
+  fbx: 'application/octet-stream',
+  hdr: 'application/octet-stream',
+  exr: 'application/octet-stream',
+  txt: 'text/plain',
+  csv: 'text/csv',
+  xml: 'application/xml',
+  js: 'text/javascript',
+  mjs: 'text/javascript',
+  css: 'text/css',
+  html: 'text/html',
+  ttf: 'font/ttf',
+  otf: 'font/otf',
+  woff: 'font/woff',
+  woff2: 'font/woff2',
+  mp3: 'audio/mpeg',
+  ogg: 'audio/ogg',
+  wav: 'audio/wav',
+  mp4: 'video/mp4',
+};
+
+const SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+/**
+ * Local paths are `wxfile://…` on device and `http://usr/…` / `http://tmp_x/…`
+ * in the devtools. A host literally named `usr` or `tmp_x` is not routable, so
+ * these can never be network URLs.
+ */
+const DEVTOOLS_LOCAL_RE = /^http:\/\/(?:usr|tmp_[^/?#]*)(?:[/?#]|$)/i;
+
+/** True when `url` can only be satisfied from the host file system. */
+function isLocalFileUrl(url: string): boolean {
+  if (url === '') return false;
+  if (/^wxfile:/i.test(url)) return true;
+  if (DEVTOOLS_LOCAL_RE.test(url)) return true;
+  // Protocol-relative URLs and every other scheme (`data:`, `blob:`, …) stay on
+  // the network path: they fail there today and must keep failing the same way.
+  if (url.startsWith('//')) return false;
+  return !SCHEME_RE.test(url);
+}
+
+/** Content type guessed from the extension; the host does not report one. */
+function contentTypeFor(url: string): string {
+  const path = url.split(/[?#]/)[0] ?? url;
+  const name = path.slice(path.lastIndexOf('/') + 1);
+  const dot = name.lastIndexOf('.');
+  if (dot < 0) return 'application/octet-stream';
+  return MIME_BY_EXTENSION[name.slice(dot + 1).toLowerCase()] ?? 'application/octet-stream';
+}
+
+/**
+ * Turn a URL into the path the host file system wants: query / fragment
+ * dropped, percent escapes decoded, `./` and empty segments folded. `..` cannot
+ * be resolved (code package paths start at the project root and the host does
+ * not accept relative paths), so it is rejected with an actionable message.
+ */
+function resolveLocalFilePath(url: string, base: string | undefined): string {
+  const withoutQuery = url.split(/[?#]/)[0] ?? url;
+  let raw = withoutQuery;
+  try {
+    raw = decodeURIComponent(withoutQuery);
+  } catch {
+    // A stray `%` is not an escape sequence; the host wants the raw path.
+  }
+  // Already a host path: hand it over untouched.
+  if (/^wxfile:/i.test(raw) || DEVTOOLS_LOCAL_RE.test(raw)) return raw;
+
+  const absolute = raw.startsWith('/');
+  const segments: string[] = [];
+  for (const part of raw.split('/')) {
+    if (part === '' || part === '.') continue;
+    if (part === '..') {
+      throw new Error(
+        `[mini-three-adapter] local file path "${url}" contains "..", which the host file system does not resolve ` +
+          '(code package paths start at the project root). Use a root-relative path or `localFiles.base`.',
+      );
+    }
+    segments.push(part);
+  }
+  if (segments.length === 0) {
+    throw new Error(`[mini-three-adapter] local file path "${url}" is empty`);
+  }
+  const tail = segments.join('/');
+  if (absolute) return `/${tail}`;
+  return base ? `${base.replace(/\/+$/, '')}/${tail}` : tail;
+}
+
+function localReadError(filePath: string, error: WxFileSystemError | undefined): Error {
+  const errno = typeof error?.errno === 'number' ? error.errno : undefined;
+  const reason = error?.errMsg ?? (errno !== undefined ? `errno ${errno}` : 'unknown error');
+  const hint = errno === 1300002
+    ? ' (not found: code package paths start at the project root, and "./" / "../" are not valid there)'
+    : '';
+  return new Error(`[mini-three-adapter] local file read failed: ${filePath} — ${reason}${hint}`);
+}
+
+interface LocalFileRead {
+  buffer: ArrayBuffer;
+  contentType: string;
+}
+
+interface LocalFileReader {
+  isLocal(url: string): boolean;
+  read(url: string): Promise<LocalFileRead>;
+}
+
+/**
+ * Build the local reader, or `undefined` when it is switched off or the host
+ * has no file system manager (H5, custom platforms): relative URLs must keep
+ * resolving against the page / `wx.request` there.
+ */
+function createLocalFileReader(
+  wx: WxLike,
+  options: boolean | LocalFileOptions | undefined,
+): LocalFileReader | undefined {
+  if (!options) return undefined;
+  const base = typeof options === 'object' ? options.base : undefined;
+  let probed = false;
+  let manager: WxFileSystemManager | undefined;
+  const getManager = (): WxFileSystemManager | undefined => {
+    if (!probed) {
+      probed = true;
+      try {
+        const fs = typeof wx.getFileSystemManager === 'function' ? wx.getFileSystemManager() : undefined;
+        manager = typeof fs?.readFile === 'function' ? fs : undefined;
+      } catch {
+        manager = undefined;
+      }
+    }
+    return manager;
+  };
+  return {
+    isLocal: (url) => getManager() !== undefined && isLocalFileUrl(url),
+    read: (url) => new Promise<LocalFileRead>((resolve, reject) => {
+      const fs = getManager();
+      if (!fs) {
+        reject(new Error(`[mini-three-adapter] local file fetch needs wx.getFileSystemManager(): ${url}`));
+        return;
+      }
+      // A synchronous throw in here (bad path) rejects the promise as well.
+      const filePath = resolveLocalFilePath(url, base);
+      fs.readFile({
+        filePath,
+        success: (result) => resolve({ buffer: toArrayBuffer(result.data), contentType: contentTypeFor(url) }),
+        fail: (error) => reject(localReadError(filePath, error)),
+      });
+    }),
+  };
+}
+
 export type MiniFetchInput = string | MiniRequest | {
   url: string;
   method?: string;
@@ -324,17 +517,14 @@ export interface MiniFetchInit {
 
 export type MiniFetch = (input: MiniFetchInput, init?: MiniFetchInit) => Promise<MiniResponse>;
 
-export function createFetch(wx: WxLike): MiniFetch {
-  if (typeof wx.request !== 'function') {
-    // Browser / Node fallback for tests and H5 dual builds.
-    const native = (globalThis as unknown as Record<string, unknown>).fetch as
-      | ((input: unknown, init?: unknown) => Promise<unknown>)
-      | undefined;
-    if (typeof native === 'function') return (input, init) => native(input, init) as Promise<MiniResponse>;
-    return async () => {
-      throw new Error('[mini-three-adapter] no wx.request and no native fetch available');
-    };
-  }
+export function createFetch(wx: WxLike, options: CreateFetchOptions = {}): MiniFetch {
+  const local = createLocalFileReader(wx, options.localFiles);
+  const send = typeof wx.request === 'function' ? wx.request.bind(wx) : undefined;
+  // Browser / Node fallback for tests and H5 dual builds.
+  const native = send ? undefined : (globalThis as unknown as Record<string, unknown>).fetch as
+    | ((input: unknown, init?: unknown) => Promise<unknown>)
+    | undefined;
+
   return (input, init = {}) =>
     new Promise<MiniResponse>((resolve, reject) => {
       const request = typeof input === 'string' ? { url: input } : input;
@@ -344,10 +534,55 @@ export function createFetch(wx: WxLike): MiniFetch {
         return;
       }
       const url = request.url;
-      const task = wx.request?.({
+      // wx.request only accepts upper-case methods; `fetch` normalises them.
+      const method = String(init.method ?? request.method ?? 'GET').toUpperCase();
+
+      if (local?.isLocal(url)) {
+        if (method !== 'GET') {
+          reject(new TypeError(`[mini-three-adapter] local file fetch only supports GET (got ${method}): ${url}`));
+          return;
+        }
+        // `readFile` cannot be cancelled: settle once and drop the late result.
+        let settled = false;
+        const onAbort = (): void => {
+          if (settled) return;
+          settled = true;
+          reject(abortError());
+        };
+        signal?.addEventListener?.('abort', onAbort);
+        const settle = (finish: () => void): void => {
+          if (settled) return;
+          settled = true;
+          signal?.removeEventListener?.('abort', onAbort);
+          finish();
+        };
+        local.read(url).then(
+          (read) => settle(() => resolve(new MiniResponse(read.buffer, {
+            status: 200,
+            statusText: 'OK',
+            headers: {
+              'content-type': read.contentType,
+              'content-length': String(read.buffer.byteLength),
+            },
+            url,
+          }))),
+          (error: unknown) => settle(() => reject(error instanceof Error ? error : new Error(String(error)))),
+        );
+        return;
+      }
+
+      if (!send) {
+        if (typeof native === 'function') {
+          resolve(native(input, init) as Promise<MiniResponse>);
+          return;
+        }
+        reject(new Error('[mini-three-adapter] no wx.request and no native fetch available'));
+        return;
+      }
+
+      const task = send({
         url,
-        // wx.request only accepts upper-case methods; `fetch` normalises them.
-        method: String(init.method ?? request.method ?? 'GET').toUpperCase(),
+        method,
         header: toHeaderRecord(init.headers ?? request.headers),
         data: init.body !== undefined ? init.body : request.body,
         responseType: 'arraybuffer',
@@ -411,9 +646,12 @@ export class MiniXMLHttpRequest extends MiniEventTarget {
   private url = '';
   private headers: Record<string, string> = {};
   private body: unknown = undefined;
+  private settled = false;
+  private readonly local: LocalFileReader | undefined;
 
-  constructor(private readonly wx: WxLike) {
+  constructor(private readonly wx: WxLike, options: CreateFetchOptions = {}) {
     super();
+    this.local = createLocalFileReader(wx, options.localFiles);
   }
 
   open(method: string, url: string): void {
@@ -433,6 +671,10 @@ export class MiniXMLHttpRequest extends MiniEventTarget {
 
   send(body?: unknown): void {
     this.body = body;
+    if (this.local?.isLocal(this.url)) {
+      this.sendLocal(this.local);
+      return;
+    }
     if (typeof this.wx.request !== 'function') {
       this.fail(new Error('wx.request unavailable'));
       return;
@@ -443,35 +685,57 @@ export class MiniXMLHttpRequest extends MiniEventTarget {
       header: this.headers,
       data: this.body,
       responseType: this.responseType === 'arraybuffer' ? 'arraybuffer' : 'text',
-      success: (result) => {
-        this.status = result.statusCode;
-        const buffer = toArrayBuffer(result.data);
-        // A text response already arrives decoded: re-encoding it as bytes and
-        // decoding again would mangle every non-ASCII character.
-        this.response = this.responseType === 'arraybuffer'
-          ? buffer
-          : typeof result.data === 'string'
-            ? result.data
-            : new MiniTextDecoder().decode(buffer);
-        this.responseText = typeof this.response === 'string' ? this.response : '';
-        this.readyState = 4;
-        this.onreadystatechange?.({ type: 'readystatechange' });
-        this.dispatchEvent(new MiniProgressEvent('progress', { loaded: buffer.byteLength, total: buffer.byteLength, lengthComputable: true }));
-        this.onload?.({ type: 'load' });
-        this.dispatchEvent({ type: 'load', target: this });
-        this.dispatchEvent({ type: 'loadend', target: this });
-      },
+      success: (result) => this.succeed(result.data, result.statusCode),
       fail: (error) => this.fail(new Error(error.errMsg ?? 'wx.request failed')),
     });
   }
 
   abort(): void {
+    if (this.settled) return;
+    this.settled = true;
     this.readyState = 4;
     this.onabort?.({ type: 'abort' });
     this.dispatchEvent({ type: 'abort', target: this });
   }
 
+  private sendLocal(local: LocalFileReader): void {
+    const method = this.method.toUpperCase();
+    if (method !== 'GET') {
+      this.fail(new Error(`[mini-three-adapter] local file fetch only supports GET (got ${method}): ${this.url}`));
+      return;
+    }
+    local.read(this.url).then(
+      (read) => this.succeed(read.buffer, 200, 'OK'),
+      (error: unknown) => this.fail(error instanceof Error ? error : new Error(String(error))),
+    );
+  }
+
+  private succeed(data: unknown, status: number, statusText = ''): void {
+    // A late response after abort() must not fire a second terminal event.
+    if (this.settled) return;
+    this.settled = true;
+    this.status = status;
+    this.statusText = statusText;
+    const buffer = toArrayBuffer(data);
+    // A text response already arrives decoded: re-encoding it as bytes and
+    // decoding again would mangle every non-ASCII character.
+    this.response = this.responseType === 'arraybuffer'
+      ? buffer
+      : typeof data === 'string'
+        ? data
+        : new MiniTextDecoder().decode(buffer);
+    this.responseText = typeof this.response === 'string' ? this.response : '';
+    this.readyState = 4;
+    this.onreadystatechange?.({ type: 'readystatechange' });
+    this.dispatchEvent(new MiniProgressEvent('progress', { loaded: buffer.byteLength, total: buffer.byteLength, lengthComputable: true }));
+    this.onload?.({ type: 'load' });
+    this.dispatchEvent({ type: 'load', target: this });
+    this.dispatchEvent({ type: 'loadend', target: this });
+  }
+
   private fail(error: Error): void {
+    if (this.settled) return;
+    this.settled = true;
     this.status = 0;
     this.readyState = 4;
     this.onerror?.(error);
@@ -480,10 +744,10 @@ export class MiniXMLHttpRequest extends MiniEventTarget {
   }
 }
 
-export function createXMLHttpRequestFactory(wx: WxLike): typeof MiniXMLHttpRequest {
+export function createXMLHttpRequestFactory(wx: WxLike, options: CreateFetchOptions = {}): typeof MiniXMLHttpRequest {
   return class extends MiniXMLHttpRequest {
     constructor() {
-      super(wx);
+      super(wx, options);
     }
   };
 }

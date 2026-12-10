@@ -282,3 +282,46 @@ describe('runtime fixes', () => {
     expect(dispose).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('package file fetch', () => {
+  type ScopeFetch = (input: unknown, init?: unknown) => Promise<{ status: number }>;
+
+  it('reads a package file through scope.fetch when fetchLocalFiles is on', async () => {
+    wx = createMockWx();
+    wx.__files.set('assets/a.glb', new Uint8Array([1, 2, 3]).buffer as ArrayBuffer);
+    runtime = await createWeChatGameRuntime({
+      wx,
+      logLevel: 'silent',
+      capabilities: { webgl2: true },
+      fetchLocalFiles: true,
+    });
+    // three's FileLoader shape: `new Request(url, ...)` then `fetch(req)`.
+    const Request = runtime.scope.Request as new (url: string) => unknown;
+    const response = await (runtime.scope.fetch as ScopeFetch)(new Request('assets/a.glb'));
+    expect(response.status).toBe(200);
+    expect(wx.__reads).toEqual(['assets/a.glb']);
+    expect(wx.__requests).toEqual([]);
+  });
+
+  it('keeps wx.request for package paths by default', async () => {
+    const r = await setup();
+    await (r.scope.fetch as ScopeFetch)('assets/a.glb');
+    expect(wx.__reads).toEqual([]);
+    expect(wx.__requests).toEqual(['assets/a.glb']);
+  });
+
+  it('warns once and keeps the old route when the host has no file system manager', async () => {
+    const base = createMockWx();
+    delete base.getFileSystemManager;
+    const messages: string[] = [];
+    runtime = await createWeChatGameRuntime({
+      wx: base,
+      capabilities: { webgl2: true },
+      fetchLocalFiles: true,
+      reporter: (level, message) => { messages.push(`${level}: ${message}`); },
+    });
+    expect(messages.filter((line) => line.includes('fetchLocalFiles'))).toHaveLength(1);
+    await (runtime.scope.fetch as ScopeFetch)('assets/a.glb');
+    expect(base.__requests).toEqual(['assets/a.glb']);
+  });
+});

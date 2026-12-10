@@ -18,6 +18,12 @@ export interface MockWx extends WxLike {
   __visibility: { show?: () => void; hide?: () => void };
   __images: MockImage[];
   __canvases: WxCanvas[];
+  /** Files the simulated file system manager can read, keyed by host path. */
+  __files: Map<string, string | ArrayBuffer>;
+  /** Paths handed to `readFile`, in order. */
+  __reads: string[];
+  /** URLs handed to `request`, in order. */
+  __requests: string[];
   __setSize(width: number, height: number): void;
 }
 
@@ -80,6 +86,9 @@ export function createMockWx(): MockWx {
   const visibility: { show?: () => void; hide?: () => void } = {};
   const images: MockImage[] = [];
   const canvases: WxCanvas[] = [];
+  const files = new Map<string, string | ArrayBuffer>();
+  const reads: string[] = [];
+  const requests: string[] = [];
   let width = 375;
   let height = 667;
   const wx: MockWx = {
@@ -88,6 +97,9 @@ export function createMockWx(): MockWx {
     __visibility: visibility,
     __images: images,
     __canvases: canvases,
+    __files: files,
+    __reads: reads,
+    __requests: requests,
     __setSize(w: number, h: number) { width = w; height = h; },
     createCanvas() {
       const c = fakeCanvas();
@@ -122,9 +134,23 @@ export function createMockWx(): MockWx {
     getPerformance: () => ({ now: () => Date.now() }),
     triggerGC: () => undefined,
     request: (options) => {
+      requests.push(options.url);
       options.success?.({ statusCode: 200, data: new ArrayBuffer(8), header: { 'content-type': 'application/octet-stream' } });
       return {};
     },
+    // Code package files are read from the project root; an unknown path fails
+    // with the host's "no such file or directory" errno.
+    getFileSystemManager: () => ({
+      readFile: (options) => {
+        reads.push(options.filePath);
+        const data = files.get(options.filePath);
+        if (data === undefined) {
+          options.fail?.({ errMsg: 'readFile:fail file not found', errno: 1300002 });
+          return;
+        }
+        options.success?.({ data });
+      },
+    }),
   };
   return wx;
 }

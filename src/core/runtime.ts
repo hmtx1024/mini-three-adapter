@@ -51,6 +51,8 @@ import {
   MiniXMLHttpRequest,
   createFetch,
   createXMLHttpRequestFactory,
+  type CreateFetchOptions,
+  type LocalFileOptions,
 } from '../polyfills/network';
 import { MiniTextDecoder, MiniTextEncoder, atob, btoa } from '../polyfills/text-encoding';
 import { capabilityReport, createDiagnostics, type Diagnostics, type LogLevel, type Reporter } from './diagnostics';
@@ -105,6 +107,15 @@ export interface RuntimeOptions {
    * only `runtime.resize()` refreshed the rect.
    */
   autoResizeRect?: boolean;
+  /**
+   * Let `scope.fetch` / `scope.XMLHttpRequest` read non-network URLs (package
+   * paths, `wxfile://`, `http://usr/`, `http://tmp_*`) through
+   * `wx.getFileSystemManager().readFile`, which is what makes
+   * `loader.load('assets/a.glb')` work. Default `false`: every URL keeps going
+   * through `wx.request`, exactly as before. GET only; a host without a file
+   * system manager (H5) keeps its old route and warns once.
+   */
+  fetchLocalFiles?: boolean | LocalFileOptions;
 }
 
 export interface RendererHints {
@@ -324,8 +335,16 @@ export async function createRuntime(
   scope.Request = MiniRequest;
   scope.Headers = MiniHeaders;
   scope.Response = MiniResponse;
-  scope.fetch = createFetch(wx);
-  scope.XMLHttpRequest = createXMLHttpRequestFactory(wx);
+  const fetchOptions: CreateFetchOptions = { localFiles: options.fetchLocalFiles ?? false };
+  scope.fetch = createFetch(wx, fetchOptions);
+  scope.XMLHttpRequest = createXMLHttpRequestFactory(wx, fetchOptions);
+  if (options.fetchLocalFiles && typeof wx.getFileSystemManager !== 'function') {
+    diagnostics.warnOnce(
+      'fetch-local-files',
+      '`fetchLocalFiles` is on but this host has no `wx.getFileSystemManager()`; ' +
+        'local URLs keep going through wx.request / native fetch.',
+    );
+  }
   scope.WebSocket = undefined;
   scope.createImageBitmap = undefined;
   scope.ResizeObserver = NoopResizeObserver;

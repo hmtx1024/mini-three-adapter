@@ -96,6 +96,7 @@ interface BrowserPlatformOptions {
 | `installGlobals` | `boolean` | `false` | 启动时立即注入全局（可逆） |
 | `diagnostics` | `Diagnostics` | 由 `logLevel` / `reporter` 新建 | 与平台层共享同一个日志实例（内置入口自动创建；直接调 `createRuntime` 时可显式传入） |
 | `autoResizeRect` | `boolean` | `true` | 窗口尺寸变化时自动重测画布 rect（同步绑定在 `resize` 事件之前生效；异步绑定稍后落地）。`false` 恢复旧行为：只有 `runtime.resize()` 会刷新 rect |
+| `fetchLocalFiles` | `boolean \| { base?: string }` | `false` | 非网络 URL（无 scheme 的包内路径、`wxfile://`、`http://usr/`、`http://tmp_*`）改走 `wx.getFileSystemManager().readFile`，让 `loader.load('assets/a.glb')` 直接可用。只支持 GET；`base` 只作用于相对路径，以 `/` 开头的路径仍从项目根读。宿主没有文件系统管理器时保持旧路径并 `warnOnce` 一次。见 [ADR-0016](./adr/0016-local-file-fetch.md) |
 
 ### `MiniThreeRuntime`
 
@@ -230,7 +231,7 @@ interface PlatformBinding {
 | `MiniHeaders` | `append` / `set` / `get` / `getAll` / `has` / `delete` / `forEach` / `keys` / `values` / `entries` / `[Symbol.iterator]` / `toRecord()`；构造参数可以是普通对象、另一个 `MiniHeaders`、宿主 `Headers` 或键值对序列 |
 | `MiniRequest` | `url` / `method`（大写）/ `headers` / `body` / `signal` / `credentials` / `mode` / `cache` / `redirect` / `priority` …，`clone()` 与 `text()` / `json()` / `arrayBuffer()` / `blob()` |
 | `MiniResponse` | `new MiniResponse(body?, { status, statusText, headers, url })`；`ok` / `status` / `statusText` / `url` / `headers` / `bodyUsed` / `clone()` 与 `arrayBuffer()` / `text()` / `json()` / `blob()`。`body` 恒为 `undefined`（无流式 body） |
-| `createFetch(wx)` / `MiniXMLHttpRequest` / `createXMLHttpRequestFactory(wx)` / `MiniAbortController` / `MiniAbortSignal` | 网络。`createFetch` 接受 `string \| MiniRequest \| { url, method, headers, body, signal }`，见 [ADR-0014](./adr/0014-fetch-api-shims.md) |
+| `createFetch(wx, options?)` / `MiniXMLHttpRequest` / `createXMLHttpRequestFactory(wx, options?)` / `MiniAbortController` / `MiniAbortSignal` | 网络。`createFetch` 接受 `string \| MiniRequest \| { url, method, headers, body, signal }`，见 [ADR-0014](./adr/0014-fetch-api-shims.md)。`options: CreateFetchOptions` 的 `localFiles?: boolean \| LocalFileOptions`（默认 `false`）让非网络 URL 走 `wx.getFileSystemManager().readFile`：`fetch` 与 XHR 都生效，只支持 GET，成功响应是 `200` + 按扩展名推断的 `content-type` + `content-length`，宿主 `fail` 映射为 rejected promise；`..` 路径以可操作错误拒绝。XHR 的 `abort()` 之后不再补发 `load` / `error`。见 [ADR-0016](./adr/0016-local-file-fetch.md) |
 
 > 注意：`URL.createObjectURL` 直接返回 `data:` URI（同步、无注册表、`revokeObjectURL` 为 no-op），而不是浏览器 `blob:`——微信 image loader 原生可读 `data:`（真机 Android / 基础库 3.18.0 验证至 1.77 MB URI），见 [ADR-0013](./adr/0013-object-url-data-uri.md)。
 

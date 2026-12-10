@@ -40,6 +40,7 @@
 - [ADR-0013 object URL data URI](./docs/adr/0013-object-url-data-uri.md)
 - [ADR-0014 fetch API shims](./docs/adr/0014-fetch-api-shims.md)
 - [ADR-0015 offscreen canvas identity guard](./docs/adr/0015-offscreen-canvas-identity-guard.md)
+- [ADR-0016 local file fetch](./docs/adr/0016-local-file-fetch.md)
 
 ## Source entry points
 

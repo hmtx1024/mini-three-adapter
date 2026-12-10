@@ -2,6 +2,32 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与语义化版本。
 
+## [Unreleased]
+
+批次 B：包内 / 本地文件 fetch。**无破坏性变更**：新增能力默认关闭（`fetchLocalFiles: false`），公开接口只新增可选参数与可选类型。
+
+### Added
+
+- **包内本地文件可被 `fetch` / `XMLHttpRequest` 读取（opt-in）**。`RuntimeOptions.fetchLocalFiles`（`boolean | { base?: string }`，默认 `false`）与 `CreateFetchOptions.localFiles` 让非网络 URL 改走 `wx.getFileSystemManager().readFile`，`loader.load('assets/a.glb')` 直接可用（此前必须业务侧 `readFile` + `loader.parse()`）。认作本地的只有「无 scheme 的包内路径、`wxfile://`、开发者工具形态的 `http://usr/` 与 `http://tmp_*`」；其它 `http(s)://`、协议相对 `//host/path`、`data:`、`blob:` 仍走 `wx.request` / 原生 `fetch`，行为不变。新增 [ADR-0016](./docs/adr/0016-local-file-fetch.md)。
+- `src/platforms/wx-types.ts` 新增 `WxFileSystemManager` / `WxReadFileOptions` / `WxFileSystemError`（`WxLike.getFileSystemManager?()`），`src/index.ts` 同步导出；`src/polyfills/index.ts` 导出 `CreateFetchOptions` / `LocalFileOptions`。
+- 路径归一：丢弃 `?query` / `#fragment`、解码百分号转义、折叠 `.` 与空段；`localFiles.base` 只作用于相对路径，以 `/` 开头的路径仍从项目根读；含 `..` 的路径以可操作错误拒绝（宿主规则：包内路径从项目根写起）。
+- 只支持 GET（`readFile` 没有上传语义，非 GET 以 `TypeError` 拒绝）；成功响应是 `200 OK` + 按扩展名推断的 `content-type` + `content-length`；宿主 `fail` 映射为 rejected promise，`errno 1300002` 附带「包内路径从项目根写起、`./` 与 `../` 不合法」的提示；宿主没有文件系统管理器时不拦截并 `warnOnce` 一次。
+
+### Fixed
+
+- `MiniXMLHttpRequest` 的终态只发生一次：`abort()` 之后迟到的 `load` / `error` 不再补发（网络路径同样受益）。
+- `createFetch` 的原生 `fetch` 兜底路径现在也会先检查已 abort 的 `signal`。
+
+### Tests
+
+- 用例从 138 增至 156：`tests/polyfills.test.ts` 新增 `local file fetch`（opt-in 读取与响应头、默认仍走 `wx.request`、本地 / 网络 URL 分类表、路径归一、`base`、`..` 拒绝、缺失文件文案、非 GET、abort 之前 / 之中、`MiniRequest` 输入、无文件系统管理器回落、XHR 文本 / 二进制 / 失败 / 非 GET / abort）；`tests/runtime.test.ts` 新增 `package file fetch`（`fetchLocalFiles` 生效、默认不变、缺管理器时 `warnOnce` 一次）；`tests/helpers/mock-wx.ts` 增加模拟文件系统管理器（`__files` / `__reads`）与请求记录（`__requests`）。新增用例在旧实现上 14 条失败。
+
+### Docs
+
+- 新增 [ADR-0016](./docs/adr/0016-local-file-fetch.md)，`docs/adr/README.md`、`llms.txt` 同步索引。
+- `docs/01` §1.5、`docs/03`（`network.ts` / `runtime.ts` / `wx-types.ts` 职责与速查表）、`docs/04`（`RuntimeOptions.fetchLocalFiles`、`createFetch` / `createXMLHttpRequestFactory` 签名）、`docs/06`（本地文件坑位）、`docs/11`（`fetch` 行、`loader_*` 行、已知限制 11）同步。
+- 文档里的用例数统一到 156。
+
 ## [0.1.12] - 2026-12-10
 
 缺陷修复批次 A。**无破坏性变更**：公开接口只新增可选字段 / 可选成员 / 新作用域键；行为修复默认开启并提供关闭开关；会改变特性检测结果的东西一个都没加。

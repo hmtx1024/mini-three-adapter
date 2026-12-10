@@ -134,7 +134,7 @@
    ↓
 最小实现（只改 docs/03 指向的文件）
    ↓
-npm run check（typecheck + 138 例测试 + tsup）
+npm run check（typecheck + 156 例测试 + tsup）
    ↓
 更新 docs/03 / docs/04 / docs/11 / CHANGELOG.md
    ↓

@@ -55,6 +55,9 @@ export type {
   WxRect,
   WxRequestOptions,
   WxRequestResult,
+  WxFileSystemManager,
+  WxReadFileOptions,
+  WxFileSystemError,
   WxSelectorQuery,
   WxSelectorQueryResult,
 } from './platforms/wx-types';

@@ -12,6 +12,7 @@ import {
   MiniHeaders,
   MiniRequest,
   MiniResponse,
+  MiniXMLHttpRequest,
   createFetch,
   createXMLHttpRequestFactory,
 } from '../src/polyfills/network';
@@ -245,5 +246,261 @@ describe('fetch api shims', () => {
     expect(await clone.text()).toBe('{"a":"小游戏"}');
     expect((await response.blob()).type).toBe('application/json');
     expect(response.bodyUsed).toBe(true);
+  });
+});
+
+describe('local file fetch', () => {
+  interface ReadCall {
+    filePath: string;
+    success?: (result: { data: string | ArrayBuffer }) => void;
+    fail?: (error: { errMsg?: string; errno?: number }) => void;
+  }
+
+  interface FakeWx {
+    request: (options: {
+      url: string;
+      success?: (result: { statusCode: number; data: unknown; header?: Record<string, string> }) => void;
+    }) => object;
+    getFileSystemManager: () => { readFile: (options: ReadCall) => void };
+  }
+
+  /** A wx whose file system manager serves `files` and whose request records URLs. */
+  function localWx(files: Record<string, string | ArrayBuffer> = {}): {
+    wx: FakeWx;
+    reads: string[];
+    requests: string[];
+  } {
+    const reads: string[] = [];
+    const requests: string[] = [];
+    return {
+      reads,
+      requests,
+      wx: {
+        request: (options) => {
+          requests.push(options.url);
+          options.success?.({ statusCode: 200, data: new ArrayBuffer(1), header: {} });
+          return {};
+        },
+        getFileSystemManager: () => ({
+          readFile: (options) => {
+            reads.push(options.filePath);
+            const data = files[options.filePath];
+            if (data === undefined) {
+              options.fail?.({ errMsg: 'readFile:fail file not found', errno: 1300002 });
+              return;
+            }
+            options.success?.({ data });
+          },
+        }),
+      },
+    };
+  }
+
+  const bin = (...values: number[]): ArrayBuffer => new Uint8Array(values).buffer as ArrayBuffer;
+  const tick = (): Promise<void> => new Promise((resolve) => { setTimeout(resolve, 0); });
+  const newXhr = (wx: FakeWx, options?: { localFiles?: boolean }): MiniXMLHttpRequest => {
+    const XHR = createXMLHttpRequestFactory(wx as never, options);
+    return new (XHR as unknown as new () => MiniXMLHttpRequest)();
+  };
+
+  it('reads a package file through the file system manager when opted in', async () => {
+    const { wx, reads, requests } = localWx({ 'assets/a.glb': bin(1, 2, 3) });
+    const response = await createFetch(wx as never, { localFiles: true })('assets/a.glb');
+
+    expect(reads).toEqual(['assets/a.glb']);
+    expect(requests).toEqual([]);
+    expect(response.status).toBe(200);
+    expect(response.statusText).toBe('OK');
+    expect(response.url).toBe('assets/a.glb');
+    expect(response.headers.get('content-type')).toBe('model/gltf-binary');
+    expect(response.headers.get('content-length')).toBe('3');
+    expect(Array.from(new Uint8Array(await response.arrayBuffer()))).toEqual([1, 2, 3]);
+  });
+
+  it('keeps every URL on wx.request by default', async () => {
+    const { wx, reads, requests } = localWx({ 'assets/a.glb': bin(1) });
+    await createFetch(wx as never)('assets/a.glb');
+    expect(requests).toEqual(['assets/a.glb']);
+    expect(reads).toEqual([]);
+  });
+
+  it('routes only file-system URLs to the file system manager', async () => {
+    const local: Array<[string, string]> = [
+      ['assets/a.glb', 'assets/a.glb'],
+      ['/assets/a.glb', '/assets/a.glb'],
+      ['./assets/a.glb', 'assets/a.glb'],
+      ['assets//a.glb', 'assets/a.glb'],
+      ['assets/my%20model.glb', 'assets/my model.glb'],
+      ['assets/a.glb?v=1#x', 'assets/a.glb'],
+      ['wxfile://usr/a.glb', 'wxfile://usr/a.glb'],
+      ['http://usr/a.glb', 'http://usr/a.glb'],
+      ['http://tmp_abc/a.glb', 'http://tmp_abc/a.glb'],
+    ];
+    const network = [
+      'https://example.com/a.glb',
+      'http://example.com/a.glb',
+      '//example.com/a.glb',
+      'data:application/octet-stream;base64,AA',
+      'blob:mini-three',
+      'http://usr.example.com/a.glb',
+    ];
+    const { wx, reads, requests } = localWx();
+    const fetch = createFetch(wx as never, { localFiles: true });
+    // The file map is empty, so every local read rejects: only the route matters.
+    for (const [url] of local) await expect(fetch(url)).rejects.toThrow('local file read failed');
+    for (const url of network) await fetch(url);
+
+    expect(reads).toEqual(local.map(([, path]) => path));
+    expect(requests).toEqual(network);
+  });
+
+  it('prepends localFiles.base to relative paths only', async () => {
+    const { wx, reads } = localWx();
+    const fetch = createFetch(wx as never, { localFiles: { base: 'wxfile://usr/' } });
+    for (const url of ['a.glb', 'models/a.glb', '/pkg/a.glb']) {
+      await expect(fetch(url)).rejects.toThrow('local file read failed');
+    }
+    expect(reads).toEqual(['wxfile://usr/a.glb', 'wxfile://usr/models/a.glb', '/pkg/a.glb']);
+  });
+
+  it('rejects ".." paths and never falls back to wx.request', async () => {
+    const { wx, reads, requests } = localWx();
+    const fetch = createFetch(wx as never, { localFiles: true });
+    await expect(fetch('../a.glb')).rejects.toThrow('does not resolve');
+    await expect(fetch('assets/../a.glb')).rejects.toThrow('does not resolve');
+    expect(reads).toEqual([]);
+    expect(requests).toEqual([]);
+  });
+
+  it('maps a missing file to a rejected promise that names the path', async () => {
+    const { wx, requests } = localWx();
+    const error = await createFetch(wx as never, { localFiles: true })('assets/missing.glb')
+      .then(() => null, (reason: unknown) => reason as Error);
+    expect(error?.message).toContain('local file read failed: assets/missing.glb');
+    expect(error?.message).toContain('code package paths start at the project root');
+    expect(requests).toEqual([]);
+  });
+
+  it('refuses anything but GET', async () => {
+    const { wx, reads } = localWx({ 'a.glb': bin(1) });
+    const fetch = createFetch(wx as never, { localFiles: true });
+    await expect(fetch('a.glb', { method: 'post' })).rejects.toBeInstanceOf(TypeError);
+    await expect(fetch(new MiniRequest('a.glb', { method: 'PUT' }))).rejects.toBeInstanceOf(TypeError);
+    expect(reads).toEqual([]);
+  });
+
+  it('honours an aborted signal before and during the read', async () => {
+    const { wx, reads } = localWx({ 'a.glb': bin(1) });
+    const fetch = createFetch(wx as never, { localFiles: true });
+    const aborted = new MiniAbortController();
+    aborted.abort();
+    await expect(fetch('a.glb', { signal: aborted.signal })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(reads).toEqual([]);
+
+    // The host answers only when released; an abort first must win.
+    let release: (() => void) | undefined;
+    const slow = {
+      request: wx.request,
+      getFileSystemManager: () => ({
+        readFile: (options: ReadCall) => { release = () => options.success?.({ data: bin(7) }); },
+      }),
+    };
+    const controller = new MiniAbortController();
+    const pending = createFetch(slow as never, { localFiles: true })('a.glb', { signal: controller.signal });
+    controller.abort();
+    release?.();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('accepts a MiniRequest and decodes text bodies', async () => {
+    const { wx, reads } = localWx({ 'assets/a.json': '{"a":"小游戏"}' });
+    const response = await createFetch(wx as never, { localFiles: true })(new MiniRequest('assets/a.json'));
+    expect(reads).toEqual(['assets/a.json']);
+    expect(response.headers.get('content-type')).toBe('application/json');
+    expect(await response.json()).toEqual({ a: '小游戏' });
+  });
+
+  it('keeps the old route when the host has no file system manager', async () => {
+    const { wx, requests } = localWx();
+    await createFetch({ request: wx.request } as never, { localFiles: true })('assets/a.glb');
+    expect(requests).toEqual(['assets/a.glb']);
+  });
+
+  it('reads local files through XMLHttpRequest as text and as ArrayBuffer', async () => {
+    const { wx, reads, requests } = localWx({
+      'assets/a.json': '{"a":"小游戏"}',
+      'assets/a.bin': bin(1, 2, 3),
+    });
+    const text = newXhr(wx, { localFiles: true });
+    text.open('GET', 'assets/a.json');
+    text.send();
+    await tick();
+    expect(text.status).toBe(200);
+    expect(text.readyState).toBe(4);
+    expect(text.responseText).toBe('{"a":"小游戏"}');
+    expect(text.response).toBe('{"a":"小游戏"}');
+
+    const binary = newXhr(wx, { localFiles: true });
+    binary.responseType = 'arraybuffer';
+    binary.open('GET', 'assets/a.bin');
+    binary.send();
+    await tick();
+    expect(binary.response).toBeInstanceOf(ArrayBuffer);
+    expect((binary.response as ArrayBuffer).byteLength).toBe(3);
+    expect(binary.responseText).toBe('');
+
+    expect(reads).toEqual(['assets/a.json', 'assets/a.bin']);
+    expect(requests).toEqual([]);
+  });
+
+  it('reports a failed local XHR read through onerror', async () => {
+    const { wx } = localWx();
+    const xhr = newXhr(wx, { localFiles: true });
+    const errors: unknown[] = [];
+    xhr.onerror = (error) => { errors.push(error); };
+    xhr.open('GET', 'assets/missing.glb');
+    xhr.send();
+    await tick();
+    expect(xhr.status).toBe(0);
+    expect(xhr.readyState).toBe(4);
+    expect((errors[0] as Error).message).toContain('local file read failed');
+  });
+
+  it('refuses a non-GET local XHR', async () => {
+    const { wx, reads } = localWx({ 'a.glb': bin(1) });
+    const xhr = newXhr(wx, { localFiles: true });
+    const errors: unknown[] = [];
+    xhr.onerror = (error) => { errors.push(error); };
+    xhr.open('POST', 'a.glb');
+    xhr.send();
+    await tick();
+    expect((errors[0] as Error).message).toContain('only supports GET');
+    expect(reads).toEqual([]);
+  });
+
+  it('does not fire load after abort()', async () => {
+    const { wx } = localWx({ 'a.glb': bin(1) });
+    const xhr = newXhr(wx, { localFiles: true });
+    let loads = 0;
+    let aborts = 0;
+    xhr.onload = () => { loads++; };
+    xhr.onabort = () => { aborts++; };
+    xhr.open('GET', 'a.glb');
+    xhr.send();
+    xhr.abort();
+    await tick();
+    // `onabort` is notified directly and again through `dispatchEvent`, which
+    // also runs inline handlers; what matters is that no load follows.
+    expect(aborts).toBeGreaterThan(0);
+    expect(loads).toBe(0);
+  });
+
+  it('keeps XHR on wx.request by default', async () => {
+    const { wx, reads, requests } = localWx({ 'a.glb': bin(1) });
+    const xhr = newXhr(wx);
+    xhr.open('GET', 'a.glb');
+    xhr.send();
+    expect(requests).toEqual(['a.glb']);
+    expect(reads).toEqual([]);
   });
 });

@@ -19,6 +19,7 @@
 | [0013](./0013-object-url-data-uri.md) | 对象 URL 直接返回 `data:` URI：同步、无注册表、无落盘 | Accepted |
 | [0014](./0014-fetch-api-shims.md) | `Request` / `Headers` / `Response` 进作用域（不进 `GLOBAL_KEYS`），`fetch` 接受 Request | Accepted |
 | [0015](./0015-offscreen-canvas-identity-guard.md) | 离屏画布的 `createCanvas()` 兜底同样受上屏画布身份守卫保护 | Accepted |
+| [0016](./0016-local-file-fetch.md) | 非网络 URL 经 `wx.getFileSystemManager().readFile` 读取（`fetchLocalFiles`，opt-in） | Accepted |
 
 模板（新增 ADR 时复制）：
 

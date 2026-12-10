@@ -96,6 +96,36 @@ export interface WxRequestOptions {
   fail?: (error: { errMsg?: string; [key: string]: unknown }) => void;
 }
 
+/** Failure shape every file-system callback receives. */
+export interface WxFileSystemError {
+  errMsg?: string;
+  errno?: number;
+  [key: string]: unknown;
+}
+
+export interface WxReadFileOptions {
+  filePath: string;
+  /** Omit to get an `ArrayBuffer`; the adapter always reads binary. */
+  encoding?: string;
+  position?: number;
+  length?: number;
+  success?: (result: { data: string | ArrayBuffer }) => void;
+  fail?: (error: WxFileSystemError) => void;
+  complete?: (result: unknown) => void;
+}
+
+/**
+ * The slice of `FileSystemManager` the adapter uses. Code package files are
+ * read from the project root (`a/b/c` and `/a/b/c` are both valid; `./` and
+ * `../` are not); local files are `wxfile://…` on device and `http://usr/…`
+ * in the devtools.
+ */
+export interface WxFileSystemManager {
+  readFile(options: WxReadFileOptions): void;
+  readFileSync?(filePath: string, encoding?: string, position?: number, length?: number): string | ArrayBuffer;
+  [key: string]: unknown;
+}
+
 export interface WxSelectorQueryResult {
   node?: WxCanvas;
   width?: number;
@@ -145,6 +175,8 @@ export interface WxLike {
   offHide?(listener: () => void): void;
 
   request?(options: WxRequestOptions): { abort?(): void };
+  /** Global file system manager; used for package / local file reads. */
+  getFileSystemManager?(): WxFileSystemManager;
   createSelectorQuery?(): WxSelectorQuery;
   getPerformance?(): { now(): number };
   setPreferredFramesPerSecond?(fps: number): void;

@@ -20,7 +20,7 @@
 | `src/polyfills/event.ts` | W3C 事件系统，`patchEventTarget` 把方法绑到内部载体但把 `this` / `event.target` / `currentTarget` 转发给宿主元素；`dispatchEvent` 只对 `MiniEvent` 写 `target`（真实 DOM 事件只读，ADR-0010）；`addEventListener` 按 `(type, listener, capture)` 去重 | `MiniEvent`、`MiniPointerEvent`、`MiniMouseEvent`、`MiniEventTarget`、`patchEventTarget`、`MiniDOMException` | 事件字段缺失（如 controls 读 `movementX`）、`onxxx` 内联处理器、监听器拿不到事件目标 | `pointer.ts`、`dom.ts`；`tests/polyfills.test.ts`、`tests/event-dispatch.test.ts` |
 | `src/polyfills/blob-url.ts` | Blob / URL / base64 / URL 相对解析；`createObjectURL` 直接返回 `data:` URI（[ADR-0013](./adr/0013-object-url-data-uri.md)） | `MiniBlob`、`MiniURL`、`bytesToBase64`、`resolveUrl` | `createObjectURL` 的返回格式（`data:` 直返）、URL 解析边界 | `image.ts`（不再消费对象 URL）、`tests/polyfills.test.ts` |
 | `src/polyfills/text-encoding.ts` | `atob`/`btoa`/`TextEncoder`/`TextDecoder` | 同名 | 编码边界、BOM、utf-16 | `network.ts`、`blob-url.ts`；`tests/polyfills.test.ts` |
-| `src/polyfills/network.ts` | `fetch`、`XMLHttpRequest`、`AbortController`，以及 Fetch API 三件套 `MiniHeaders` / `MiniRequest` / `MiniResponse`；`createFetch` 接受 `string \| MiniRequest \| { url, method, headers, body, signal }`（[ADR-0014](./adr/0014-fetch-api-shims.md)） | `createFetch`、`createXMLHttpRequestFactory`、`MiniAbortController`、`MiniHeaders`、`MiniRequest`、`MiniResponse` | `wx.request` 返回结构差异、进度事件、loader 的 `new Request(...)` 形态 | `runtime.ts` 的 scope 组装、`scope.ts`（三个名字不进 `GLOBAL_KEYS`）、`scope-rewrite.ts`（改写名单）；`tests/polyfills.test.ts` |
+| `src/polyfills/network.ts` | `fetch`、`XMLHttpRequest`、`AbortController`，以及 Fetch API 三件套 `MiniHeaders` / `MiniRequest` / `MiniResponse`；`createFetch` 接受 `string \| MiniRequest \| { url, method, headers, body, signal }`（[ADR-0014](./adr/0014-fetch-api-shims.md)）；`localFiles` 开启后非网络 URL 走 `wx.getFileSystemManager().readFile`（URL 分类、路径归一、GET-only、abort，[ADR-0016](./adr/0016-local-file-fetch.md)） | `createFetch`、`createXMLHttpRequestFactory`、`MiniAbortController`、`MiniHeaders`、`MiniRequest`、`MiniResponse`、`CreateFetchOptions`、`LocalFileOptions` | `wx.request` 返回结构差异、进度事件、loader 的 `new Request(...)` 形态、包内 / 本地文件读取 | `runtime.ts` 的 scope 组装（`fetchLocalFiles`）、`scope.ts`（三个名字不进 `GLOBAL_KEYS`）、`scope-rewrite.ts`（改写名单）、`platforms/wx-types.ts`（文件系统类型）；`tests/polyfills.test.ts` |
 
 > 约束：polyfills 不得 import `core/*`，不得读取 `globalThis.wx`。
 
@@ -29,7 +29,7 @@
 | 文件 | 职责 | 关键导出 | 改这里 | 会影响 / 测试 |
 | --- | --- | --- | --- | --- |
 | `src/core/platform.ts` | **平台契约**（结构化接口，替代抽象基类）；`nativeEventTarget` / `createEvent` 声明宿主是否自带原生事件系统 | `PlatformBinding`、`PlatformFactory` | 平台要新增能力时**先改这里** | 所有 `platforms/*`、`runtime.ts` |
-| `src/core/runtime.ts` | **总装配**：画布补丁、scope 组装、订阅、生命周期；窗口变化时自动重测画布 rect（`autoResizeRect`）、`visibilitychange` 同步 `document.hidden` 并派发 DOM 事件、`createRuntime` 级 `capabilities` / `diagnostics` 覆盖 | `createRuntime`、`MiniThreeRuntime`、`RuntimeOptions`、`RendererHints` | 新增 runtime API、新增/移除全局项、调整启动顺序 | 几乎所有模块；`tests/runtime.test.ts`、`tests/native-events.test.ts` |
+| `src/core/runtime.ts` | **总装配**：画布补丁、scope 组装、订阅、生命周期；窗口变化时自动重测画布 rect（`autoResizeRect`）、`visibilitychange` 同步 `document.hidden` 并派发 DOM 事件、`createRuntime` 级 `capabilities` / `diagnostics` 覆盖、`fetchLocalFiles` 透传给 `scope.fetch` / `scope.XMLHttpRequest` | `createRuntime`、`MiniThreeRuntime`、`RuntimeOptions`、`RendererHints` | 新增 runtime API、新增/移除全局项、调整启动顺序 | 几乎所有模块；`tests/runtime.test.ts`、`tests/native-events.test.ts` |
 | `src/core/element.ts` | 就地 DOM 属性补丁 + `Symbol.hasInstance` 注册表。原生事件目标上**只补缺失成员**，不覆盖宿主的 `style` / `getBoundingClientRect` / 事件方法 | `patchElement`、`createMockClass`、`*Shim`、`normalizeRect` | three 报「DOM 属性缺失」、`instanceof` 失败、H5 上原生成员被覆盖 | `canvas.ts`、`image.ts`、`dom.ts`；`tests/native-events.test.ts` |
 | `src/core/canvas.ts` | canvas 补丁：getContext 缓存、WebGL 归一化、离屏画布 | `patchCanvas`、`createOffscreenCanvas` | 上下文丢失、扩展返回值异常、`canvas.canvas` 指向 | `dom.ts`、`runtime.ts`；`tests/runtime.test.ts` |
 | `src/core/image.ts` | Image / ImageData 工厂，对象 URL 直返 `data:`（ADR-0013），**原生事件 → 合成事件桥接（四级兜底）**；`onload`/`onerror` 访问器不遮蔽原生槽位（非派发期间 getter 恒回桥接，ADR-0011）；`addEventListener` 与槽位并行接线、`src` 按描述符分流（数据属性直通 + 有界轮询兜底，ADR-0012）；工厂级定时器登记 + 可选 `dispose()` 清空 watchdog / 轮询 | `createImageFactory`、`ImageFactoryOptions`、`ShimImageData` | 图片加载、crossOrigin、`complete` / `decode`、事件不触发、WebP 解码失败、`createImage` 取图入口注入 | `platforms/*`、`dom.ts`；`tests/image-events.test.ts` |
@@ -46,7 +46,7 @@
 
 | 文件 | 职责 | 关键导出 | 改这里 | 会影响 |
 | --- | --- | --- | --- | --- |
-| `src/platforms/wx-types.ts` | 手写最小 `wx` 结构化类型（不依赖官方 typings） | `WxLike`、`WxCanvas`、`WxTouchEvent`、`resolveWx` | 用到新的 `wx.*` API 时补类型 | 所有平台；`docs/04` |
+| `src/platforms/wx-types.ts` | 手写最小 `wx` 结构化类型（不依赖官方 typings），含文件系统管理器 `WxFileSystemManager` / `WxReadFileOptions` / `WxFileSystemError` | `WxLike`、`WxCanvas`、`WxTouchEvent`、`resolveWx` | 用到新的 `wx.*` API 时补类型 | 所有平台；`docs/04` |
 | `src/platforms/wechat-common.ts` | rAF / now / touch / visibility / 离屏画布 / 能力探测共用实现 | `watchWxTouch`、`createRafPair`、`probeContext`（返回 `boolean \| undefined`；无 `createOffscreenCanvas` 时不兜底，兜底时按 `reservedCanvases` 身份拒绝探测任何候选上屏画布）、`createOffscreenCanvasRaw`（兜底到 `createCanvas()` 时同样按 `reservedCanvases` 拒绝上屏画布，ADR-0015） | 微信 API 变更、探测回退策略（ADR-0007、ADR-0008、ADR-0015） | `wechat-game.ts`、`wechat-miniprogram.ts` |
 | `src/platforms/wechat-game.ts` | 小游戏绑定 + 入口（入口与 runtime 共享同一个 `Diagnostics`） | `createWeChatGameRuntime`、`createWeChatGameBinding`、`getScreenCanvas` | **上屏画布获取顺序**、锁帧 | `examples/wechat-minigame` |
 | `src/platforms/wechat-miniprogram.ts` | 小程序绑定（`createSelectorQuery`） | `createWeChatMiniProgramRuntime` | 选择器查询、组件作用域 `selectorCtx` | `examples/wechat-miniprogram` |
@@ -82,6 +82,7 @@
 | 需求 | 最小改动面 |
 | --- | --- |
 | three 报 `xxx is not defined` | `src/build/scope-rewrite.ts` 的 `DEFAULT_GLOBAL_NAMES` → `src/scope.ts` 的 `MiniThreeScope` → `src/core/runtime.ts` 组装 |
+| `loader.load('assets/a.glb')` 读不到包内文件 | `src/polyfills/network.ts` 的 `localFiles`（URL 分类 / 路径归一）→ `src/core/runtime.ts` 的 `RuntimeOptions.fetchLocalFiles` → `src/platforms/wx-types.ts` 的文件系统类型；`tests/polyfills.test.ts`、`tests/runtime.test.ts` |
 | 新 three 版本用了新的 DOM 属性 | `src/core/element.ts` `patchElement`（+ canvas 的 `extra`）→ 补 `tests/runtime.test.ts` |
 | 触摸在小程序里不生效 | `src/core/pointer.ts`（`tap`/无 touches）→ `examples/wechat-miniprogram/pages/index/index.ts` 转发 |
 | 新增一个平台（如抖音小游戏） | 新建 `src/platforms/xxx.ts` 实现 `PlatformBinding` → `src/index.ts` 导出 → `package.json` exports → `docs/08` |
@@ -93,7 +94,7 @@
 
 ## 3.8 修改后必做
 
-1. `npm run check`（typecheck + 138 例单测 + tsup 构建）。
+1. `npm run check`（typecheck + 156 例单测 + tsup 构建）。
 2. 更新本表（若职责变化）、`docs/04-api-reference.md`（若导出变化）、`CHANGELOG.md`。
 3. 若触及架构不变量，新增或修订 `docs/adr/*.md`。
 4. 若新增了平台能力，更新 `docs/11-compat-matrix.md`。

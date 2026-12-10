@@ -40,4 +40,6 @@ export type {
   MiniResponseInit,
   MiniAbortSignalLike,
   HeaderSource,
+  CreateFetchOptions,
+  LocalFileOptions,
 } from './network';

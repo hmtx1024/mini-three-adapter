@@ -43,7 +43,7 @@ H5 侧同样有问题：`scope.fetch` 是 `createFetch(wx)`，只接受字符串
 
 - H5 上 three 改用 `MiniRequest` + shim `fetch`，请求不再带原生 `signal` 的流式语义；`AbortController` 仍通过 `task.abort()` 生效；
 - `MiniResponse` 没有 `body` 流，three 的下载进度回调（依赖 `response.body.getReader()`）不会触发——与修复前「loader 根本跑不起来」相比是净收益；
-- 包内本地文件仍读不了：`wx.request` 不支持本地路径。这一条留给后续的本地文件 fetch（`wx.getFileSystemManager`），不在本 ADR 范围。
+- 包内本地文件仍读不了：`wx.request` 不支持本地路径。这一条不在本 ADR 范围，由 [ADR-0016](./0016-local-file-fetch.md) 的 `fetchLocalFiles`（opt-in）解决。
 
 ## 被否决的备选方案
 
