@@ -2,7 +2,7 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与语义化版本。
 
-## [Unreleased]
+## [0.1.13] - 2026-12-10
 
 批次 B：包内 / 本地文件 fetch。**无破坏性变更**：新增能力默认关闭（`fetchLocalFiles: false`），公开接口只新增可选参数与可选类型。
 
