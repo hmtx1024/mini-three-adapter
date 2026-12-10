@@ -1,6 +1,6 @@
 # 04 · API 参考
 
-> 版本：0.1.11（含尚未发布的修复批次，见 `CHANGELOG.md` 的 `Unreleased`）。所有签名以 `src/**` 与 `npm run build` 生成的 `dist/*.d.ts` 为准。
+> 版本：0.1.12。所有签名以 `src/**` 与 `npm run build` 生成的 `dist/*.d.ts` 为准。
 > 子路径导入可最大化 tree-shaking；`mini-three-adapter` 是汇总入口。
 
 ## 4.1 子路径
