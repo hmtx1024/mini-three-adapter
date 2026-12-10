@@ -91,9 +91,9 @@ export function createDocument(options: CreateDocumentOptions): DocumentLike {
       // Prefer webgl2 (three >= r163 requires it); fall back to 2d with a clear
       // warning instead of silently producing a broken renderer.
       try {
-        return createCanvas(1, 1, 'webgl2');
+        return createCanvas(1, 1, defaultContextType);
       } catch (error) {
-        diagnostics.warn('createElement("canvas"): webgl2 offscreen canvas failed, falling back to 2d', error);
+        diagnostics.warn(`createElement("canvas"): ${defaultContextType} offscreen canvas failed, falling back to 2d`, error);
         return createCanvas(1, 1, '2d');
       }
     }

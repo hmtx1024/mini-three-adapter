@@ -689,6 +689,24 @@ describe('image native event bridge', () => {
     expect(image.complete).toBe(true);
   });
 
+  it('clears pending watchdog and poll timers on dispose', () => {
+    vi.useFakeTimers();
+    const host = hostWithNativeDataSrc();
+    const wx = { createImage: () => host.raw } as unknown as WxLike;
+    const factory = createImageFactory(wx);
+    const image = factory.createImage();
+    const listener = vi.fn();
+    image.addEventListener('error', listener);
+
+    image.src = 'textures/normal.png';
+    factory.dispose?.();
+    vi.advanceTimersByTime(20000);
+
+    // Nothing may fire after the runtime is gone (invariant 7).
+    expect(listener).not.toHaveBeenCalled();
+    expect(image.complete).toBe(false);
+  });
+
   it('threads the createImage option through the WeChat game binding', () => {
     resetScreenCanvasCache();
     const base = createMockWx();

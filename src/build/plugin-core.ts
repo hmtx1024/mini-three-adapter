@@ -47,6 +47,13 @@ export interface BuildReport {
   missingAssets: string[];
   webgpuWarnings: string[];
   parseFailures: string[];
+  /**
+   * Modules the parser could only recover from (a redeclared binding, `with` in
+   * strict mode, ...). The rewrite still happened, so it may be incomplete;
+   * `rewrite.strictParse` turns these into `parseFailures` instead. Optional so
+   * a report built by hand stays assignable.
+   */
+  recoveredParseErrors?: string[];
 }
 
 export interface PluginContext {
@@ -91,6 +98,7 @@ export function miniThreePlugin(options: MiniThreePluginOptions = {}): MiniThree
     missingAssets: [],
     webgpuWarnings: [],
     parseFailures: [],
+    recoveredParseErrors: [],
   };
   const seenGlobals = new Set<string>();
   const assetRefs = new Set<string>();
@@ -139,6 +147,16 @@ export function miniThreePlugin(options: MiniThreePluginOptions = {}): MiniThree
         return null;
       }
       if (!result) return webgpuMode === 'rewrite' ? { code: currentCode, map: null } : null;
+
+      if (result.recoveredErrors && result.recoveredErrors.length > 0) {
+        for (const message of result.recoveredErrors) {
+          report.recoveredParseErrors?.push(`[mini-three] ${normalized}: ${message}`);
+        }
+        this.warn(
+          `[mini-three] ${normalized}: the parser recovered from ${result.recoveredErrors.length} error(s); ` +
+            'the rewrite may be incomplete (set rewrite.strictParse to skip such modules).',
+        );
+      }
 
       report.modulesRewritten++;
       report.rewrites += result.count;
@@ -207,6 +225,7 @@ export function miniThreePlugin(options: MiniThreePluginOptions = {}): MiniThree
         assetReferences: Array.from(assetRefs),
         webgpuWarnings: [...report.webgpuWarnings],
         parseFailures: [...report.parseFailures],
+        recoveredParseErrors: [...(report.recoveredParseErrors ?? [])],
       }),
     },
   };

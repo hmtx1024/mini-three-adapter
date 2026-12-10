@@ -111,6 +111,17 @@ export interface MiniThreeScope extends EventTargetLike {
   TextEncoder: unknown;
   AbortController: unknown;
   AbortSignal: unknown;
+  /**
+   * Fetch API trio. three's `FileLoader` builds `new Request(url, { headers:
+   * new Headers(...) })` and passes it to `fetch`, so a host without them
+   * cannot run any loader at all. Deliberately NOT part of `GLOBAL_KEYS`:
+   * `installGlobals()` would otherwise overwrite the native constructors in an
+   * H5 build. Pass `extraKeys: ['Request', 'Headers', 'Response']` when an
+   * untransformed library needs them on `globalThis`.
+   */
+  Request: unknown;
+  Headers: unknown;
+  Response: unknown;
   fetch: unknown;
   XMLHttpRequest: unknown;
   WebSocket: unknown;

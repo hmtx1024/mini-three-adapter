@@ -25,8 +25,19 @@ export type { TextDecoderOptions, TextDecodeOptions } from './text-encoding';
 export {
   createFetch,
   createXMLHttpRequestFactory,
+  MiniHeaders,
+  MiniRequest,
+  MiniResponse,
   MiniXMLHttpRequest,
   MiniAbortController,
   MiniAbortSignal,
 } from './network';
-export type { MiniFetch, MiniResponse, MiniHeaders } from './network';
+export type {
+  MiniFetch,
+  MiniFetchInit,
+  MiniFetchInput,
+  MiniRequestInit,
+  MiniResponseInit,
+  MiniAbortSignalLike,
+  HeaderSource,
+} from './network';

@@ -45,6 +45,9 @@ import {
 import {
   MiniAbortController,
   MiniAbortSignal,
+  MiniHeaders,
+  MiniRequest,
+  MiniResponse,
   MiniXMLHttpRequest,
   createFetch,
   createXMLHttpRequestFactory,
@@ -84,12 +87,24 @@ export interface RuntimeOptions {
   fpsCap?: number;
   logLevel?: LogLevel;
   reporter?: Reporter;
+  /**
+   * Share one `Diagnostics` instance between the platform layer and the
+   * runtime. The built-in entry points build it from `logLevel` / `reporter`
+   * when omitted, so capability and image-bridge warnings obey them too.
+   */
+  diagnostics?: Diagnostics;
   /** Override detected capabilities (device tiers / tests). */
   capabilities?: Partial<Capabilities>;
   /** Immediately install scoped globals onto globalThis. Default false. */
   installGlobals?: boolean;
   /** Warn when a frame callback exceeds this many ms. 0 disables. Default 0. */
   slowFrameThreshold?: number;
+  /**
+   * Re-measure the canvas rect when the window metrics change (rotation,
+   * `wx.onWindowResize`). Default true. Set false for the old behaviour, where
+   * only `runtime.resize()` refreshed the rect.
+   */
+  autoResizeRect?: boolean;
 }
 
 export interface RendererHints {
@@ -150,6 +165,47 @@ class NoopResizeObserver {
   disconnect(): void { /* no-op */ }
 }
 
+function isThenable<T>(value: T | Promise<T>): value is Promise<T> {
+  return typeof (value as { then?: unknown } | null)?.then === 'function';
+}
+
+/**
+ * `RuntimeOptions.capabilities` overrides the binding's probe result. A custom
+ * platform that calls `createRuntime(binding, { capabilities })` relies on
+ * this; the built-in entry points already apply their own `capabilities` option
+ * inside the binding, and applying it twice is idempotent.
+ */
+function resolveCapabilities(detected: Capabilities, overrides?: Partial<Capabilities>): Capabilities {
+  if (!overrides) return detected;
+  return {
+    ...detected,
+    ...overrides,
+    ...(overrides.webgl2 !== undefined && overrides.webgl2Source === undefined
+      ? { webgl2Source: 'override' as const }
+      : {}),
+  };
+}
+
+/**
+ * three's `AudioListener` does `new (window.AudioContext || window.webkitAudioContext)()`.
+ * A browser host has the real constructor; WeChat only has the
+ * `wx.createWebAudioContext()` factory, which must be wrapped so `new` yields
+ * the context instead of throwing "is not a constructor".
+ */
+function resolveAudioContext(wx: WxLike): unknown {
+  const host = globalThis as unknown as { AudioContext?: unknown; webkitAudioContext?: unknown };
+  if (typeof host.AudioContext === 'function') return host.AudioContext;
+  if (typeof host.webkitAudioContext === 'function') return host.webkitAudioContext;
+  const factory = (wx as Record<string, unknown>).createWebAudioContext;
+  if (typeof factory !== 'function') return undefined;
+  const create = factory as (options?: unknown) => unknown;
+  const AudioContextShim = function (this: unknown, options?: unknown): unknown {
+    return create.call(wx, options);
+  };
+  Object.defineProperty(AudioContextShim, 'name', { value: 'AudioContext' });
+  return AudioContextShim;
+}
+
 /** Create a runtime from a binding or an (async) platform factory. */
 export async function createRuntime(
   platform: PlatformBinding | PlatformFactory,
@@ -157,7 +213,8 @@ export async function createRuntime(
 ): Promise<MiniThreeRuntime> {
   const binding: PlatformBinding = typeof platform === 'function' ? await platform() : platform;
   const wx = binding.wx ?? hostWxStub();
-  const diagnostics = createDiagnostics(options.logLevel ?? 'warn', options.reporter);
+  const diagnostics = options.diagnostics ?? createDiagnostics(options.logLevel ?? 'warn', options.reporter);
+  const capabilities = resolveCapabilities(binding.capabilities, options.capabilities);
   const initialRect: Rect = await binding.getCanvasRect();
 
   const documentRef: { current: DocumentLike | null } = { current: null };
@@ -191,8 +248,8 @@ export async function createRuntime(
   scope.document = document;
   scope.screen = screen;
   scope.navigator = {
-    userAgent: `Mozilla/5.0 (WeChat MiniGame) mini-three-adapter/${binding.capabilities.platform}`,
-    platform: binding.capabilities.platform,
+    userAgent: `Mozilla/5.0 (WeChat MiniGame) mini-three-adapter/${capabilities.platform}`,
+    platform: capabilities.platform,
     hardwareConcurrency: 4,
   };
 
@@ -254,9 +311,7 @@ export async function createRuntime(
   scope.DOMRect = ShimDOMRect;
   scope.WebGLRenderingContext = WebGLRenderingContextShim;
   scope.WebGL2RenderingContext = WebGL2RenderingContextShim;
-  scope.AudioContext = typeof (wx as Record<string, unknown>).createWebAudioContext === 'function'
-    ? (wx as Record<string, unknown>).createWebAudioContext
-    : undefined;
+  scope.AudioContext = resolveAudioContext(wx);
 
   // --- networking / encoding ---------------------------------------------
   scope.Blob = MiniBlob;
@@ -266,6 +321,9 @@ export async function createRuntime(
   scope.TextEncoder = MiniTextEncoder;
   scope.AbortController = MiniAbortController;
   scope.AbortSignal = MiniAbortSignal;
+  scope.Request = MiniRequest;
+  scope.Headers = MiniHeaders;
+  scope.Response = MiniResponse;
   scope.fetch = createFetch(wx);
   scope.XMLHttpRequest = createXMLHttpRequestFactory(wx);
   scope.WebSocket = undefined;
@@ -316,11 +374,59 @@ export async function createRuntime(
   const disposers: Disposer[] = [];
   let disposed = false;
 
+  // --- canvas rect ---------------------------------------------------------
+  let currentRect: Rect = { ...initialRect };
+  let measuringRect = false;
+  let rectRefreshPending = false;
+
+  /** Push a freshly measured rect into the canvas patch and the pointer bridge. */
+  const applyRect = (next: Rect): boolean => {
+    const changed =
+      next.width !== currentRect.width ||
+      next.height !== currentRect.height ||
+      next.left !== currentRect.left ||
+      next.top !== currentRect.top;
+    currentRect = { ...next };
+    patched.updateRect(currentRect);
+    bridge.setRect(currentRect);
+    return changed;
+  };
+
+  /**
+   * Re-measure outside `resize()`: the window changed on its own (rotation,
+   * `wx.onWindowResize`). A synchronous binding applies the new rect before the
+   * `resize` event goes out; an async one (mini program selector query) lands
+   * shortly after. `resize()` sets `measuringRect`, so its own measurement is
+   * never repeated here.
+   */
+  const refreshRect = (): void => {
+    if (measuringRect || rectRefreshPending) return;
+    let result: Rect | Promise<Rect>;
+    try {
+      result = binding.getCanvasRect();
+    } catch (error) {
+      diagnostics.warn('canvas rect refresh failed', error);
+      return;
+    }
+    if (!isThenable(result)) {
+      applyRect(result);
+      return;
+    }
+    rectRefreshPending = true;
+    result
+      .then((next) => { applyRect(next); })
+      .catch((error: unknown) => { diagnostics.warn('canvas rect refresh failed', error); })
+      .finally(() => { rectRefreshPending = false; });
+  };
+
   disposers.push(windowInfo.onChange((info) => {
     screen.width = info.width;
     screen.height = info.height;
     screen.availWidth = info.width;
     screen.availHeight = info.height;
+    // The window changed, so the canvas rect is stale: controls read
+    // `clientHeight` / `getBoundingClientRect()` and the bridge caches offsets.
+    if (options.autoResizeRect !== false) refreshRect();
     emit('resize', info);
   }));
 
@@ -330,13 +436,24 @@ export async function createRuntime(
   disposers.push(binding.watchVisibility((visible) => {
     emit('visibilitychange', visible);
     document.visibilityState = visible ? 'visible' : 'hidden';
+    document.hidden = !visible;
+    // three's `Timer.connect(document)` listens for this DOM event to reset its
+    // delta after the app was in the background; the runtime event never
+    // reached it.
+    document.dispatchEvent(new MiniEvent('visibilitychange'));
   }));
 
   // WebGL context loss: emit a typed runtime event so the app can rebuild.
-  canvas.addEventListener('webglcontextlost', (event: unknown) => {
+  const onContextLost = (event: unknown): void => {
     (event as { preventDefault?: () => void })?.preventDefault?.();
     emit('contextlost');
-  });
+  };
+  canvas.addEventListener('webglcontextlost', onContextLost);
+  // A native canvas has no `clearEventListeners()`, so remove it explicitly.
+  disposers.push(() => canvas.removeEventListener('webglcontextlost', onContextLost));
+
+  // Image watchdog / src-poll timers belong to the single lifecycle too.
+  disposers.push(() => { binding.imageFactory.dispose?.(); });
 
   const restoreScope = setActiveScope(scope);
   disposers.push(restoreScope);
@@ -361,7 +478,7 @@ export async function createRuntime(
     canvas,
     scope,
     document,
-    capabilities: binding.capabilities,
+    capabilities,
     diagnostics,
     frames,
     bridge,
@@ -388,12 +505,13 @@ export async function createRuntime(
         rect: { width, height, left: 0, top: 0, right: width, bottom: height },
         document,
         diagnostics,
+        normalizeWebGL: options.normalizeWebGL ?? true,
         nativeEventTarget: nativeEvents,
       });
       return p.canvas;
     },
     on,
-    report: () => capabilityReport(binding.capabilities),
+    report: () => capabilityReport(capabilities),
     dispose() {
       if (disposed) return;
       disposed = true;
@@ -413,18 +531,25 @@ export async function createRuntime(
   };
 
   async function resize(): Promise<void> {
-    const next = await binding.getCanvasRect();
-    patched.updateRect(next);
-    bridge.setRect(next);
-    windowInfo.refresh();
-    diagnostics.debug('runtime resized', next);
+    measuringRect = true;
+    try {
+      const next = await binding.getCanvasRect();
+      const rectChanged = applyRect(next);
+      const windowChanged = windowInfo.refresh();
+      // `windowInfo` already broadcast when the window metrics changed; a canvas
+      // that moved inside an unchanged window has not been announced yet.
+      if (rectChanged && !windowChanged) emit('resize', windowInfo.info);
+      diagnostics.debug('runtime resized', next);
+    } finally {
+      measuringRect = false;
+    }
   }
 
   if (options.installGlobals) runtime.installGlobals({ skipExisting: true });
-  if (!binding.capabilities.webgl2) {
-    diagnostics.warn('WebGL2 was not detected.\n' + capabilityReport(binding.capabilities));
+  if (!capabilities.webgl2) {
+    diagnostics.warn('WebGL2 was not detected.\n' + capabilityReport(capabilities));
   }
-  diagnostics.info('runtime ready', { platform: binding.capabilities.platform, rect: initialRect });
+  diagnostics.info('runtime ready', { platform: capabilities.platform, rect: initialRect });
 
   return runtime;
 }

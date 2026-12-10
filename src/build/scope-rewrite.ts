@@ -10,6 +10,7 @@
 import { parse } from '@babel/parser';
 import _traverse from '@babel/traverse';
 import MagicString from 'magic-string';
+import type { ParserPlugin } from '@babel/parser';
 import type { NodePath } from '@babel/traverse';
 import type { Identifier } from '@babel/types';
 import type { Node } from '@babel/types';
@@ -32,11 +33,19 @@ export const DEFAULT_GLOBAL_NAMES: readonly string[] = [
   'WebGLRenderingContext', 'WebGL2RenderingContext', 'AudioContext',
   'Blob', 'URL', 'URLSearchParams', 'FileReader', 'TextDecoder', 'TextEncoder',
   'AbortController', 'AbortSignal', 'fetch', 'XMLHttpRequest', 'WebSocket',
+  // three's FileLoader builds `new Request(url, { headers: new Headers(...) })`
+  // and passes it to `fetch`; without these three names every loader dies with
+  // "Request is not defined" on a host that has no Fetch API.
+  'Request', 'Headers', 'Response',
   'createImageBitmap', 'Worker', 'WebAssembly', 'ResizeObserver',
 ];
 
 /** Globals that must remain `undefined` in the mini game scope. */
 export const DEFAULT_FORCE_UNDEF: readonly string[] = ['createImageBitmap'];
+
+const DEFAULT_PARSER_PLUGINS: readonly string[] = [
+  'importAttributes', 'classProperties', 'topLevelAwait', 'typescript', 'jsx',
+];
 
 export interface RewriteOptions {
   /** Extra global identifiers to rewrite. */
@@ -49,6 +58,16 @@ export interface RewriteOptions {
   accessor?: string;
   /** Module specifier that exports `getActiveScope`. */
   scopeModule?: string;
+  /**
+   * Treat recoverable parser errors as a parse failure: the module is reported
+   * and left untouched. Default false — the errors are reported on the result
+   * and the rewrite still happens, as long as Babel's scope analysis can run on
+   * the recovered AST (it cannot for a redeclared `let`; that case is always
+   * reported and skipped).
+   */
+  strictParse?: boolean;
+  /** Extra `@babel/parser` plugins for syntax the defaults do not know. */
+  parserPlugins?: string[];
 }
 
 /**
@@ -72,6 +91,12 @@ export interface RewriteResult {
   count: number;
   /** Globals actually seen (useful for the build report). */
   seen: string[];
+  /**
+   * Recoverable parser errors (`ast.errors`). The AST is incomplete when these
+   * exist, so a binding may be missing and a local could be mistaken for a free
+   * global. Only set when a rewrite was produced.
+   */
+  recoveredErrors?: string[];
 }
 
 export interface RewriteFailure {
@@ -162,6 +187,15 @@ function isDirectTypeofOperand(path: NodePath): boolean {
  */
 const ALWAYS_OBJECT_GLOBALS: ReadonlySet<string> = new Set(['window', 'self', 'globalThis']);
 
+function describeParseError(error: unknown): string {
+  const e = error as { message?: string; missingPlugin?: string[] } | null | undefined;
+  const message = e?.message ?? String(error);
+  const missing = Array.isArray(e?.missingPlugin) && e.missingPlugin.length > 0
+    ? ` (missing parser plugin: ${e.missingPlugin.join(', ')}; add it through rewrite.parserPlugins)`
+    : '';
+  return `${message}${missing}`;
+}
+
 /** Rewrite free browser-global references in one module. Returns null if nothing changed. */
 export function rewriteGlobals(
   code: string,
@@ -181,10 +215,24 @@ export function rewriteGlobals(
     ast = parse(code, {
       sourceType: 'unambiguous',
       errorRecovery: true,
-      plugins: ['importAttributes', 'classProperties', 'topLevelAwait', 'typescript', 'jsx'],
+      plugins: [...DEFAULT_PARSER_PLUGINS, ...(options.parserPlugins ?? [])] as ParserPlugin[],
     });
   } catch (error) {
-    return { code, error: `[mini-three] parse failed for ${id}: ${String(error)}` };
+    return { code, error: `[mini-three] parse failed for ${id}: ${describeParseError(error)}` };
+  }
+
+  // `errorRecovery` keeps going after a recoverable syntax error and collects it
+  // in `ast.errors`; the throw above only fires for unrecoverable ones. The AST
+  // is then incomplete, which is exactly how a local could be mistaken for a
+  // free global — the "half rewritten module" the contract forbids. Report it
+  // either way; skip the module when the caller asked for strict parsing, or
+  // when scope analysis cannot run on the recovered AST (see the catch below).
+  const recoveredErrors = (ast.errors ?? []).map(describeParseError);
+  if (recoveredErrors.length > 0 && options.strictParse) {
+    return {
+      code,
+      error: `[mini-three] parse recovered with ${recoveredErrors.length} error(s) for ${id}: ${recoveredErrors.join(' | ')} (rewrite.strictParse)`,
+    };
   }
 
   const ms = new MagicString(code);
@@ -193,7 +241,7 @@ export function rewriteGlobals(
   let count = 0;
   let needsHasGuard = false;
 
-  traverse(ast, {
+  const visitor = {
     ReferencedIdentifier(path: NodePath<Node>) {
       const node = path.node as Identifier;
       const name = node.name;
@@ -234,7 +282,24 @@ export function rewriteGlobals(
       ms.overwrite(node.start, node.end, isNewCalleeRoot(path) ? `(${ref})` : ref);
       count++;
     },
-  });
+  };
+
+  try {
+    traverse(ast, visitor);
+  } catch (error) {
+    // Scope analysis refuses some recovered ASTs: a redeclared `let` throws
+    // "Duplicate declaration" while the bindings are registered. Left uncaught
+    // that aborts the whole build, so the module is reported and returned
+    // untouched instead — and because `ms` is discarded, nothing half-rewritten
+    // can leak out.
+    return {
+      code,
+      error: `[mini-three] scope analysis failed for ${id}: ${describeParseError(error)}` +
+        (recoveredErrors.length > 0
+          ? ` (after ${recoveredErrors.length} recovered parse error(s): ${recoveredErrors.join(' | ')})`
+          : ''),
+    };
+  }
 
   if (count === 0) return null;
   ms.prepend(SCOPE_IMPORT(
@@ -247,5 +312,6 @@ export function rewriteGlobals(
     map: ms.generateMap({ source: id, includeContent: true, hires: true }),
     count,
     seen: Array.from(seen).sort(),
+    ...(recoveredErrors.length > 0 ? { recoveredErrors } : {}),
   };
 }

@@ -71,6 +71,46 @@ describe('rewriteGlobals', () => {
     expect(DEFAULT_GLOBAL_NAMES).toContain('createImageBitmap');
     expect(DEFAULT_GLOBAL_NAMES).not.toContain('globalThis');
   });
+
+  it('rewrites the Fetch API trio three FileLoader needs', () => {
+    const out = rewrite("const req = new Request(url, { headers: new Headers({ a: 'b' }) }); fetch(req);");
+    expect(out).toContain('new (__m3().Request)(url');
+    expect(out).toContain('new (__m3().Headers)(');
+    expect(out).toContain('__m3().fetch(req)');
+    expect(DEFAULT_GLOBAL_NAMES).toEqual(expect.arrayContaining(['Request', 'Headers', 'Response']));
+  });
+});
+
+describe('recoverable parse errors', () => {
+  // `with` in module code is a recoverable error (`StrictWith`); the AST is
+  // complete enough for scope analysis.
+  const withStatement = 'export const w = window.x; with (obj) { x; }';
+  // A redeclared `let` is recoverable for the parser but Babel's scope
+  // registration throws on it.
+  const redeclared = 'let a = 1; let a = 2; export const w = window.x;';
+
+  it('reports them on the result but still rewrites by default', () => {
+    const result = rewriteGlobals(withStatement, 'x.js');
+    if (!result || 'error' in result) throw new Error('expected a rewrite');
+    expect(result.code).toContain('__m3().window');
+    expect(result.recoveredErrors).toHaveLength(1);
+  });
+
+  it('skips the module under strictParse', () => {
+    const result = rewriteGlobals(withStatement, 'x.js', { strictParse: true });
+    expect(result && 'error' in result && result.error).toContain('strictParse');
+  });
+
+  it('reports a module whose recovered AST cannot be analysed instead of throwing', () => {
+    const result = rewriteGlobals(redeclared, 'x.js');
+    expect(result && 'error' in result && result.error).toContain('Duplicate declaration');
+    expect(result && 'code' in result && result.code).toBe(redeclared);
+  });
+
+  it('names the missing parser plugin when a module uses unknown syntax', () => {
+    const result = rewriteGlobals('class A { @dec x }', 'x.js');
+    expect(result && 'error' in result && result.error).toMatch(/missing parser plugin: decorators/);
+  });
 });
 
 /** Drop the injected import so the output can be fed to the Function constructor. */

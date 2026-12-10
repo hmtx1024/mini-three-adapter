@@ -117,7 +117,7 @@ export function startScene(runtime: MiniThreeRuntime) {
 - **零全局污染**：默认只向 `getActiveScope()` 提供 shim；`installGlobals()` 是显式且可逆的逃生舱。
 - **WebGL2 优先**：适配 three ≥ r163（已移除 WebGL1 支持），能力探测不占用上屏 canvas。
 - **统一事件桥**：多点触控、pointerId 跟踪、pointer capture、`pointercancel`、`typeof window` 特性检测全部可用。
-- **资源管线**：`Blob`/`URL.createObjectURL` → `data:` URI，`fetch`/`XHR` → `wx.request`，`TextEncoder/Decoder`、`atob/btoa`、`AbortController`。
+- **资源管线**：`Blob`/`URL.createObjectURL` → `data:` URI，`fetch`/`XHR` → `wx.request`，`Request`/`Headers`/`Response`（three `FileLoader` 的硬依赖），`TextEncoder/Decoder`、`atob/btoa`、`AbortController`。
 - **构建期资产收集**：DRACO / KTX2 / meshopt / rhino3dm 的 wasm 与 worker 自动拷贝，输出 `mini-three-assets.json` 与 `game.json` 建议，支持 `.wasm.br`。
 - **可观测**：分级日志、`warnOnce`、`runtime.report()` 能力报告、构建报告 `plugin.api.report()`。
 - **AI 友好**：[`AGENTS.md`](./AGENTS.md)、[`llms.txt`](./llms.txt)、[`docs/10-ai-playbook.md`](./docs/10-ai-playbook.md)、逐条 ADR。
@@ -149,7 +149,7 @@ export function startScene(runtime: MiniThreeRuntime) {
 ```bash
 npm install
 npm run typecheck   # tsc --noEmit
-npm test            # vitest run (82 tests)
+npm test            # vitest run (138 tests)
 npm run build       # tsup: dist/*.js + dist/*.d.ts
 npm run check       # 以上三项
 ```

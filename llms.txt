@@ -34,6 +34,12 @@
 - [ADR-0007 capability probe fallback](./docs/adr/0007-capability-probe-fallback.md)
 - [ADR-0008 probe fallback boundary](./docs/adr/0008-probe-fallback-boundary.md)
 - [ADR-0009 placeholder scope environment globals](./docs/adr/0009-placeholder-scope-environment-globals.md)
+- [ADR-0010 native event target boundary](./docs/adr/0010-native-event-target-boundary.md)
+- [ADR-0011 host callback slot bridging](./docs/adr/0011-host-callback-slot-bridging.md)
+- [ADR-0012 host data property boundary](./docs/adr/0012-host-data-property-boundary.md)
+- [ADR-0013 object URL data URI](./docs/adr/0013-object-url-data-uri.md)
+- [ADR-0014 fetch API shims](./docs/adr/0014-fetch-api-shims.md)
+- [ADR-0015 offscreen canvas identity guard](./docs/adr/0015-offscreen-canvas-identity-guard.md)
 
 ## Source entry points
 
@@ -55,13 +61,13 @@
 
 ## Tests and examples
 
-- [tests/runtime.test.ts](./tests/runtime.test.ts): canvas patching, scope, touch bridge, disposal.
-- [tests/scope-rewrite.test.ts](./tests/scope-rewrite.test.ts): AST correctness.
-- [tests/polyfills.test.ts](./tests/polyfills.test.ts): event/blob/url/network.
-- [tests/plugin.test.ts](./tests/plugin.test.ts): plugin and assets.
-- [tests/image-events.test.ts](./tests/image-events.test.ts): host matrix for the image event bridge (native addEventListener / assignable onload / getImageInfo-only / watchdog), complete + decode semantics.
+- [tests/runtime.test.ts](./tests/runtime.test.ts): canvas patching, scope, touch bridge, disposal, rect auto-refresh, option overrides, visibility mirroring.
+- [tests/scope-rewrite.test.ts](./tests/scope-rewrite.test.ts): AST correctness, Fetch API globals, recoverable parse errors.
+- [tests/polyfills.test.ts](./tests/polyfills.test.ts): event/blob/url/network, Request/Headers/Response, listener dedupe.
+- [tests/plugin.test.ts](./tests/plugin.test.ts): plugin, assets, parse-error reporting.
+- [tests/image-events.test.ts](./tests/image-events.test.ts): host matrix for the image event bridge (native addEventListener / assignable onload / getImageInfo-only / watchdog), complete + decode semantics, timer cleanup on dispose.
 - [tests/event-dispatch.test.ts](./tests/event-dispatch.test.ts): listener `this` / event.target / currentTarget resolve to the host element.
-- [tests/capabilities.test.ts](./tests/capabilities.test.ts): context probing fallback, screen-canvas identity guard (candidate set), webgl2Source.
+- [tests/capabilities.test.ts](./tests/capabilities.test.ts): context probing fallback, screen-canvas identity guard (candidate set), webgl2Source, offscreen-canvas identity guard.
 - [tests/scope.test.ts](./tests/scope.test.ts): placeholder scope before a runtime (environment globals read as undefined, early-read reporting).
 - [tests/helpers/mock-wx.ts](./tests/helpers/mock-wx.ts): injectable wx simulator.
 - [examples/README.md](./examples/README.md): three runnable targets (mini game / mini program / H5).

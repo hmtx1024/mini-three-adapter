@@ -70,4 +70,44 @@ describe('plugin core', () => {
     await plugin.generateBundle.call(context, { dir: 'dist' });
     expect(context.emitted.some((f) => f.fileName === 'mini-three-assets.json')).toBe(true);
   });
+
+  it('reports recoverable parse errors without failing the build', () => {
+    const plugin = miniThreePlugin({ report: false });
+    const context = ctx();
+    const transformed = plugin.transform.call(
+      context,
+      'export const w = window.x; with (obj) { x; }',
+      '/project/node_modules/three/build/three.module.js',
+    );
+    expect(transformed?.code).toContain('__m3().window');
+    expect(plugin.api.report().recoveredParseErrors).toHaveLength(1);
+    expect(plugin.api.report().parseFailures).toHaveLength(0);
+    expect(context.warnings.join(' ')).toContain('recovered from');
+  });
+
+  it('skips a module with recoverable parse errors under strictParse', () => {
+    const plugin = miniThreePlugin({ report: false, rewrite: { strictParse: true } });
+    const context = ctx();
+    const transformed = plugin.transform.call(
+      context,
+      'export const w = window.x; with (obj) { x; }',
+      '/project/node_modules/three/build/three.module.js',
+    );
+    expect(transformed).toBeNull();
+    expect(plugin.api.report().parseFailures).toHaveLength(1);
+  });
+
+  it('never lets a scope-analysis failure abort the build', () => {
+    const plugin = miniThreePlugin({ report: false });
+    const context = ctx();
+    // Babel's scope registration throws on a redeclared `let`; the plugin must
+    // report the module instead of letting the exception escape `transform`.
+    const transformed = plugin.transform.call(
+      context,
+      'let a = 1; let a = 2; export const w = window.x;',
+      '/project/node_modules/three/build/three.module.js',
+    );
+    expect(transformed).toBeNull();
+    expect(plugin.api.report().parseFailures.join(' ')).toContain('Duplicate declaration');
+  });
 });

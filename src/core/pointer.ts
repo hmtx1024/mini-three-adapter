@@ -75,7 +75,6 @@ export class PointerBridge {
   private rect: Rect = normalizeRect({ width: 1, height: 1 });
   private rectReady = false;
   private fallbackId = 0xF000;
-  private lastTapAt = 0;
   private disposed = false;
 
   constructor(private readonly options: PointerBridgeOptions) {
@@ -192,10 +191,12 @@ export class PointerBridge {
       }
     }
 
-    if (type === 'tap' || (type === 'touchend' && Date.now() - this.lastTapAt < 350)) {
+    if (type === 'tap') {
       // Some mini-program components emit `tap` without touches; still deliver a
-      // click so raycasting / UI libraries work.
-      if (type === 'tap') this.lastTapAt = Date.now();
+      // click so raycasting / UI libraries work. `tap` is the ONLY source of
+      // `click`: a `touchend` arriving within 350 ms of a tap used to deliver a
+      // second click, so a double tap (or a WXML page forwarding both
+      // `bindtouchend` and `bindtap`) produced three clicks for two gestures.
       const point = points[0];
       if (point) {
         const coords = this.toCoords(point, event);

@@ -124,7 +124,7 @@ export async function createWeChatMiniProgramBinding(
     imageFactory,
     getCanvasRect,
     createOffscreenCanvas: (width: number, height: number, type: ContextType) =>
-      createOffscreenCanvasRaw(wx, width, height, type, diagnostics),
+      createOffscreenCanvasRaw(wx, width, height, type, diagnostics, [rawCanvas]),
     // Mini programs deliver touch events through WXML bindings, not wx.onTouch*.
     // The app must forward them: <canvas @touchstart="runtime.handleTouch" ... />
     watchTouch: (_handler: (event: TouchLikeEvent) => void): Disposer => () => undefined,
@@ -141,5 +141,8 @@ export type WeChatMiniProgramRuntimeOptions = WeChatMiniProgramOptions & Runtime
 export function createWeChatMiniProgramRuntime(
   options: WeChatMiniProgramRuntimeOptions,
 ): Promise<MiniThreeRuntime> {
-  return createRuntime(() => createWeChatMiniProgramBinding(options), options);
+  // One Diagnostics for the binding (capability probe, image bridge) and the
+  // runtime, so `logLevel` / `reporter` apply to every warning.
+  const diagnostics = options.diagnostics ?? createDiagnostics(options.logLevel ?? 'warn', options.reporter);
+  return createRuntime(() => createWeChatMiniProgramBinding({ ...options, diagnostics }), { ...options, diagnostics });
 }

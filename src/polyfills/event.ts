@@ -165,6 +165,15 @@ export class MiniDOMException extends Error {
 interface ListenerRecord {
   listener: EventListenerLike | { handleEvent(event: unknown): void };
   once: boolean;
+  capture: boolean;
+}
+
+function captureOf(options: unknown): boolean {
+  if (typeof options === 'boolean') return options;
+  if (typeof options === 'object' && options !== null) {
+    return Boolean((options as { capture?: boolean }).capture);
+  }
+  return false;
 }
 
 /**
@@ -199,7 +208,14 @@ export class MiniEventTarget implements EventTargetLike {
     const once = typeof options === 'object' && options !== null
       ? Boolean((options as { once?: boolean }).once)
       : false;
-    set.add({ listener, once });
+    const capture = captureOf(options);
+    // DOM semantics: registering the same (type, listener, capture) twice is a
+    // no-op. Without this a control whose `connect()` runs twice delivers every
+    // gesture twice.
+    for (const record of set) {
+      if (record.listener === listener && record.capture === capture) return;
+    }
+    set.add({ listener, once, capture });
   }
 
   removeEventListener(

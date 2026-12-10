@@ -53,7 +53,11 @@ flowchart TD
 | `typeof window !== 'undefined'` | 改写成 `typeof __m3().window !== 'undefined'`，结果 `'object'`，three 走浏览器分支（正是我们想要的） |
 | `typeof document !== 'undefined'` | 改写成 `typeof (__m3Has() ? __m3().document : undefined)`：runtime 未创建时得到 `'undefined'` 而不是抛错；runtime 存在时照常返回真实对象 |
 | `URL.createObjectURL(blob)` | `URL` 与 `Blob` 都改写 |
-| 解析失败 | 记录 `parseFailures` + `ctx.warn`，**原样返回**，绝不产出半改写代码 |
+| `new Request(url, { headers: new Headers(h) })` → `fetch(req)` | three r152+ `FileLoader` 的真实形态；`Request` / `Headers` / `Response` 都在默认清单里（[ADR-0014](./adr/0014-fetch-api-shims.md)），作用域提供 shim |
+| 解析失败（不可恢复） | 记录 `parseFailures` + `ctx.warn`，**原样返回**，绝不产出半改写代码 |
+| 可恢复的解析错误（`ast.errors`） | 默认仍改写，并把错误记入 `RewriteResult.recoveredErrors` → `report.recoveredParseErrors` + 一次 `ctx.warn`；`rewrite.strictParse: true` 时改为记录 `parseFailures` 并原样返回 |
+| 作用域分析在残缺 AST 上抛错（如重复声明的 `let`） | 捕获后记录 `parseFailures` 并原样返回——异常不会逃出 `transform` 中断构建 |
+| 解析器不认识的新语法 | 报错文案带 `missing parser plugin: x`，按名加进 `rewrite.parserPlugins` |
 
 > 为什么只有 `new` 需要括号：`typeof`、`in`、`delete`、`?.`、`instanceof` 右侧等位置，`__m3().X` 的优先级都足够高；唯一优先级倒挂的是 `new`。
 
@@ -172,5 +176,7 @@ console.log(plugin.api.report());
 | `SyntaxError: Unexpected token '.'`，指向 `{ __m3().xxx }` | 对象简写属性被原地替换 | 同上 |
 | `Scoped global "document" was read before a runtime was created` | 真的在 runtime 之前读了 `document`（不是 `typeof`）；`document` 本身已不再抛错，这个文案现在只会出现在 `TextDecoder` / `HTMLCanvasElement` 这类真实 API 上 | 按 [`docs/07`](./07-integration-guide.md#74-入口改造最关键的一步) 调整入口顺序 |
 | `new __m3().X` 残留 | 适配层版本过旧 | 检查 `dist` 里的重写器版本，清理缓存后重建 |
+| `ReferenceError: Request is not defined`，栈顶在 `FileLoader.load` 的 `new Request(url, {` | 适配层版本不含 Fetch API 三件套（[ADR-0014](./adr/0014-fetch-api-shims.md)），或该模块没被 `include` 命中 | 升级适配层；`report.modulesScanned === 0` 时调整 `include` |
+| `TypeError: Duplicate declaration "x"` 指向插件 | 旧版重写器没有兜住作用域分析异常 | 升级适配层 |
 
 临时规避（仅用于旧版本）：在适配层插件**之后**（`enforce: 'post'`）跑一段产物级正则，把 `new __m3().X()` 改成 `new (__m3().X)()`。它依赖访问器名与「空参数」两个特征，适配层改了默认 `accessor` 就会静默失效，因此修复到位后应当删除。

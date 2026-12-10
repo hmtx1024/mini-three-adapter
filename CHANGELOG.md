@@ -2,6 +2,40 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与语义化版本。
 
+## [Unreleased]
+
+缺陷修复批次 A。**无破坏性变更**：公开接口只新增可选字段 / 可选成员 / 新作用域键；行为修复默认开启并提供关闭开关；会改变特性检测结果的东西一个都没加。
+
+### Fixed
+
+- **three 的 `FileLoader` 在小游戏里必然抛 `ReferenceError: Request is not defined`（P0，所有 loader 不可用）**。r152+ 的 `FileLoader` 先 `new Request(url, { headers: new Headers(...) })` 再 `fetch(req)`，而这三个名字既不在改写名单也不在作用域里。新增 `MiniHeaders` / `MiniRequest` / `MiniResponse`（`MiniHeaders` / `MiniResponse` 由 `createFetch` 内部的接口与工厂升级为可构造的类，形状不变）；`createFetch` 接受 Request 形态的输入、方法名统一大写、已 abort 的 `signal` 直接以 `AbortError` 拒绝；三个名字加入 `DEFAULT_GLOBAL_NAMES`，作用域里赋值为 shim，**不进 `GLOBAL_KEYS`**（`installGlobals()` 不会覆盖 H5 的原生构造器，需要时用 `extraKeys: ['Request', 'Headers', 'Response']`）。`browser` 绑定的 `wx.request` 顺带透传 body 并返回可 `abort()` 的句柄。新增 [ADR-0014](./docs/adr/0014-fetch-api-shims.md)。
+- **窗口尺寸变化后画布 rect 与指针 rect 不刷新；`resize()` 不一定发 `resize`（P0，横竖屏切换后控件错位）**。`windowInfo.onChange` 现在会重测画布 rect 并刷新 `PointerBridge` 的缓存（`RuntimeOptions.autoResizeRect`，默认 `true`，`false` 恢复旧行为）；`resize()` 在「只有画布 rect 变了、窗口没变」时补发 `resize`。
+- **离屏画布兜底可能把上屏画布当离屏画布交出去（P0，黑屏）**。宿主预置 `GameGlobal.screencanvas`（首次 `createCanvas()` 未被消耗）且基础库没有 `createOffscreenCanvas` 时，`createOffscreenCanvasRaw` 的兜底拿回的就是上屏画布。函数新增可选 `reservedCanvases`，命中任一候选即抛可操作错误。新增 [ADR-0015](./docs/adr/0015-offscreen-canvas-identity-guard.md)。
+- `defaultContextType` 此前被 `createElement('canvas')` 里硬编码的 `'webgl2'` 忽略；`RuntimeOptions.capabilities` 此前在 `createRuntime` 里被忽略（只有平台入口的同名选项生效，`webgl2` 被覆盖时 `webgl2Source` 记为 `'override'`）。
+- 平台层与 runtime 各自创建 `Diagnostics`，`logLevel` / `reporter` 对能力探测与图片桥告警无效。内置入口现在共享同一个实例，`RuntimeOptions` 新增可选 `diagnostics`。
+- `scope.AudioContext` 此前是 `wx.createWebAudioContext` 工厂本身，`new AudioContext()`（three `AudioListener`）抛「is not a constructor」；现在包装为构造器，浏览器平台优先用宿主原生 `AudioContext` / `webkitAudioContext`。
+- 双击多发一次 `click`：`tap` 之后 350ms 内的 `touchend` 不再补发（同时转发 `bindtouchend` 与 `bindtap` 的页面不再叠加）。
+- `MiniEventTarget.addEventListener` 按 `(type, listener, capture)` 去重，与 DOM 一致（控件 `connect()` 调两次不再双发）。
+- `rewriteGlobals` 开启 `errorRecovery` 却不检查 `ast.errors`，而作用域分析在残缺 AST 上抛错（重复声明的 `let`）时异常会逃出 `transform` 中断构建。现在：可恢复错误记入 `RewriteResult.recoveredErrors` → `BuildReport.recoveredParseErrors` 并告警一次；`rewrite.strictParse` 改为跳过；作用域分析抛错时记录 `parseFailures` 并原样返回；解析器不认识的新语法在报错里点名 `missing parser plugin`，可用 `rewrite.parserPlugins` 追加。
+- 图片 watchdog / `src` 轮询定时器未纳入生命周期：`ImageFactory` 新增可选 `dispose()`，`runtime.dispose()` 清空所有未触发的定时器（不变量 7）。
+- `browser` 绑定挂在宿主 `window` 上的 `resize` 监听此前从不移除（每次创建 runtime 泄漏一个），原生画布上的 `webglcontextlost` 监听同样如此；`dispose()` 现在移除。
+- XHR 文本响应此前按 `charCodeAt & 255` 转字节再 UTF-8 解码，非 ASCII 字符被破坏；现在直接使用宿主字符串。`fetch` / `Response` 的字符串 body 改为按 UTF-8 编码。
+- 前后台切换现在同步 `document.hidden` 并在 `document` 上派发 `visibilitychange`（three `Timer.connect(document)` 此前永不触发）。
+- `detectCapabilities` 在 WebGL2 实测为真时不再探测 WebGL1：启动少建一个离屏画布 + 上下文，离屏不支持时也不会多调一次 `createCanvas()`。
+- `runtime.createCanvas()` 现在遵循 `normalizeWebGL`（与主画布一致）。
+
+### Tests
+
+- 用例从 107 增至 138：`tests/polyfills.test.ts`（Request/Headers/Response、接受 Request 的 fetch、已 abort 拒绝、UTF-8、XHR 文本、监听器去重）、`tests/runtime.test.ts`（rect 自动重测与 `autoResizeRect`、`resize()` 补发、`createRuntime` 级 `capabilities`、共享 reporter、可构造的 `AudioContext`、`visibilitychange`、`defaultContextType`、作用域里的 Fetch API 三件套、click 去重、图片工厂随 runtime 释放）、`tests/capabilities.test.ts`（WebGL1 探测跳过、离屏兜底身份守卫）、`tests/scope-rewrite.test.ts`（Fetch API 改写、可恢复解析错误、作用域分析失败、缺失插件点名）、`tests/plugin.test.ts`（`recoveredParseErrors` / `strictParse` / 不中断构建）、`tests/native-events.test.ts`（宿主 `resize` 监听随 dispose 移除）、`tests/image-events.test.ts`（`dispose()` 清空定时器）。
+- `tests/helpers/mock-wx.ts` 的 `onShow` / `onHide` 现在保存监听器（`__visibility`），供可见性用例驱动。
+
+### Docs
+
+- 新增 [ADR-0014](./docs/adr/0014-fetch-api-shims.md)、[ADR-0015](./docs/adr/0015-offscreen-canvas-identity-guard.md)，`docs/adr/README.md` 同步索引。
+- `docs/03`（模块职责）、`docs/04`（`RuntimeOptions` / polyfills / `createImageFactory` / `RewriteOptions` / `BuildReport`）、`docs/05`（改写边界与报错反查）、`docs/06`（新增 6 条报错对照、§6.3.1 过期条目、§6.4 rect 行为）、`docs/11`（Fetch API 三件套、loader 现状、已知限制）同步。
+- `docs/01` §1.5「three 的 FileLoader 与 addons 可直接工作」现在成立（网络 URL）；**包内本地文件仍需业务侧 `wx.getFileSystemManager().readFile` + `loader.parse()`**，`docs/11` 已写明。
+- 文档里的用例数统一到 138（`README.md`、`AGENTS.md`、`docs/03`、`docs/09`、`docs/10`、`docs/11`）。
+
 ## [0.1.11] - 2026-11-22
 
 ### Added

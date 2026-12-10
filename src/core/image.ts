@@ -108,6 +108,12 @@ export interface ImageFactory {
   /** Always undefined on WeChat: Blob is unavailable, so three.js must take its
    *  non-createImageBitmap branch. The build plugin can force this to `void 0`. */
   createImageBitmap: undefined;
+  /**
+   * Clear every pending watchdog / src-poll timer. Optional so existing custom
+   * `ImageFactory` implementations stay valid; `createRuntime()` calls it from
+   * `dispose()` so no timer outlives the runtime.
+   */
+  dispose?(): void;
 }
 
 export interface ImageFactoryOptions {
@@ -137,6 +143,29 @@ export function createImageFactory(
       '[mini-three-adapter] Neither wx.createImage nor OffscreenCanvas.createImage is available. ' +
         'Upgrade the WeChat base library, pass a `createImage` option, or supply a custom PlatformBinding.',
     );
+  };
+
+  /**
+   * Every pending watchdog / src-poll timer of this factory. `dispose()` clears
+   * them all, so nothing keeps firing after the runtime is gone (invariant 7).
+   */
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  let disposed = false;
+
+  const later = (fn: () => void, ms: number): ReturnType<typeof setTimeout> | undefined => {
+    if (disposed) return undefined;
+    const id = setTimeout(() => {
+      timers.delete(id);
+      fn();
+    }, ms);
+    timers.add(id);
+    return id;
+  };
+
+  const cancel = (id: ReturnType<typeof setTimeout> | undefined): void => {
+    if (id === undefined) return;
+    clearTimeout(id);
+    timers.delete(id);
   };
 
   const make = (width?: number, height?: number): HTMLImageElement => {
@@ -288,14 +317,10 @@ export function createImageFactory(
       terminalDetail = detail;
       if (eventName === 'load') settled = true;
       else failed = true;
-      if (watchdogId !== undefined) {
-        clearTimeout(watchdogId);
-        watchdogId = undefined;
-      }
-      if (srcPollId !== undefined) {
-        clearTimeout(srcPollId);
-        srcPollId = undefined;
-      }
+      cancel(watchdogId);
+      watchdogId = undefined;
+      cancel(srcPollId);
+      srcPollId = undefined;
       for (const waiter of decodeWaiters.splice(0)) {
         if (eventName === 'load') waiter.resolve();
         else waiter.reject(detail);
@@ -437,7 +462,7 @@ export function createImageFactory(
      */
     const armWatchdog = (): void => {
       if (watchdogId !== undefined) return;
-      watchdogId = setTimeout(() => {
+      watchdogId = later(() => {
         watchdogId = undefined;
         // A host that reports `complete` has decoded the image even if it never
         // reported it: browser semantics say `load` already happened.
@@ -532,9 +557,9 @@ export function createImageFactory(
           startFallback(value);
           return;
         }
-        if (++ticks < SRC_POLL_MAX_TICKS) srcPollId = setTimeout(tick, SRC_POLL_INTERVAL_MS);
+        if (++ticks < SRC_POLL_MAX_TICKS) srcPollId = later(tick, SRC_POLL_INTERVAL_MS);
       };
-      srcPollId = setTimeout(tick, SRC_POLL_INTERVAL_MS);
+      srcPollId = later(tick, SRC_POLL_INTERVAL_MS);
     };
     if (srcIsNativeData) startSrcPoll();
 
@@ -576,5 +601,10 @@ export function createImageFactory(
       return new ShimImageData(width, height);
     },
     createImageBitmap: undefined,
+    dispose() {
+      disposed = true;
+      for (const id of timers) clearTimeout(id);
+      timers.clear();
+    },
   };
 }

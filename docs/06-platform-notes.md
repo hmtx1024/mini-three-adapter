@@ -54,6 +54,12 @@ const { startScene } = await import('./scene.js'); // scene.js 里才 import thr
 | `texture.image` 是个没有 `src` 的空壳，贴图不显示 | 监听器里的 `this` 是内部 `MiniEventTarget`，three `ImageLoader` 把它当成 `<img>` 存进 `Texture.source.data` | `dispatchEvent` 把 `this`、`event.target`、`currentTarget` 全部转发到宿主元素；`event.target` 不再暴露内部监听表 |
 | 预置 `GameGlobal.screencanvas` 的宿主偶发黑屏 | 探测回退拿到的正是上屏画布，`getContext` + `WEBGL_lose_context` 把它废掉 | 无 `createOffscreenCanvas` 时干脆不兜底；兜底时按 `reservedCanvases`（本次使用的画布 + 缓存画布 + `GameGlobal.screencanvas` + `globalThis.canvas`）逐个比对身份，命中任一即放弃并退回 `webgl2Source: 'inferred'`（ADR-0008） |
 | H5 上 canvas 收不到 `pointer` / `wheel`，或 `canvas.dispatchEvent(realEvent)` 抛 `Cannot set property target` | 真实 `HTMLCanvasElement` 的事件方法被 `MiniEventTarget` 覆盖，浏览器内部派发绕过了 JS 侧的私有监听表 | 0.1.7 起 `browser` 绑定声明 `nativeEventTarget: true`，事件方法与 DOM 成员不再被覆盖（ADR-0010）。升级前的旧版本只能把监听挂到真实 `document` 上绕开 `runtime.canvas` |
+| `ReferenceError: Request is not defined`，栈顶 `FileLoader.load` 的 `new Request(url, {` | three r152+ 的 `FileLoader` 先构造 `Request` / `Headers` 再 `fetch(req)`；小游戏没有这些全局，旧版作用域里也没有 | 含 [ADR-0014](./adr/0014-fetch-api-shims.md) 的版本在作用域里提供 `Request` / `Headers` / `Response`，`fetch` 接受 Request。**包内本地文件仍读不了**（`wx.request` 不支持本地路径）：先用 `wx.getFileSystemManager().readFile` 读成 `ArrayBuffer`，再 `loader.parse()` |
+| 横竖屏切换后 OrbitControls 旋转 / 缩放错位 | 画布 rect（`clientHeight` / `getBoundingClientRect()`）与 `PointerBridge` 的缓存 rect 只在 `runtime.resize()` 里刷新，`wx.onWindowResize` 不触发它 | 窗口变化时自动重测（`autoResizeRect`，默认开；同步绑定在 `resize` 事件之前生效）。`resize()` 在「只有画布 rect 变了」时也会补发 `resize` |
+| 双击触发三次 `click` | 旧逻辑在 `tap` 之后 350ms 内的 `touchend` 再补一次 `click`；同时转发 `bindtouchend` 与 `bindtap` 的页面会叠加 | `click` 只由 `tap` 产生 |
+| `logLevel: 'silent'` / 自定义 `reporter` 下仍有能力探测、图片桥告警 | 平台层与 runtime 各自 `createDiagnostics` | 内置入口共享同一个实例；`RuntimeOptions.diagnostics` 可显式传入 |
+| 预置 `GameGlobal.screencanvas` + 无 `createOffscreenCanvas` 时 `document.createElement('canvas')` 抛错 | 离屏兜底调用的 `wx.createCanvas()` 交回了上屏画布，适配层拒绝把它当离屏画布发出去（[ADR-0015](./adr/0015-offscreen-canvas-identity-guard.md)） | 升级基础库，或显式传 `canvas` 让首次 `createCanvas()` 已被消耗。旧版本在这个组合下会静默把上屏画布当离屏画布用，症状是黑屏 |
+| XHR 文本响应里的中文变成乱码 | 旧实现把 wx 返回的字符串按 `charCodeAt & 255` 转字节再 UTF-8 解码 | 文本响应直接使用宿主字符串 |
 
 深度缓冲补丁（应用层显式启用）：
 
@@ -101,9 +107,10 @@ renderer.setAnimationLoop(() => {
 - **`src` 同样要按形态分流**：accessor 宿主（模拟器 / H5）才安装拦截访问器；读取为**数据属性**的宿主（真机）写入经 interceptor 触发加载，`defineProperty` 接管——包括「还原捕获的描述符再写一次」——会把原生加载钩子换成死的普通属性，图片从未开始加载。数据属性宿主完全直通，兜底由有界轮询触发（[ADR-0012](./adr/0012-host-data-property-boundary.md)）。对象 URL 已改为 `createObjectURL` 直接返回 `data:`（0.1.10，[ADR-0013](./adr/0013-object-url-data-uri.md)），这类宿主无需任何拦截即可加载。
 - 「能赋值」还不等于「会触发」：这是 0.1.6 修的边界；不要用 `typeof img.onload === 'function'` 判断宿主是否健康。
 - `patchElement` 在**没有原生事件系统**的宿主上会覆盖 `addEventListener`（小程序 / 小游戏），任何「用原生事件」的方案都必须在它之前保存引用，否则拿到的是 shim。浏览器 canvas 例外：`nativeEventTarget: true` 时事件方法与 DOM 成员一律不动（[ADR-0010](./adr/0010-native-event-target-boundary.md)）。
-- `src` 同样可能只是可写数据属性。这种情况下 shim 访问器会吞掉写入，`image.ts` 会临时还原宿主属性写一次再装回访问器。
+- `src` 为**可写数据属性**的宿主完全直通：适配层不安装访问器，也不做「还原描述符再写一次」（0.1.5 的做法已删除，那会把宿主的加载钩子换成死属性），兜底由有界轮询触发（[ADR-0012](./adr/0012-host-data-property-boundary.md)）。
 - `complete` 在 `load` 与 `error` 后都为 `true`，`decode()` 在 `error` 时 reject（与浏览器一致）。
 - 退化路径的告警 payload 带宿主形状（`onload: 'missing' | 'data' | 'data-readonly' | 'accessor'`、`addEventListener`、`getImageInfo`、`ownNames`），可直接贴进 issue。
+- 工厂级的 watchdog / 轮询定时器登记在一处，`ImageFactory.dispose()`（由 `runtime.dispose()` 调用）统一清空——运行时销毁后不会再有事件迟到触发。
 
 真机自证（避免把宿主问题误判成路径或打包问题）：
 
@@ -125,9 +132,11 @@ probe.src = 'textures/normal.png'
 
 - `windowInfo.pixelRatio = min(rawPixelRatio, pixelRatioCap)`，默认上限 2（避免 3~4 倍 DPR 造成 GPU 压力）。
 - `runtime.on('resize', ...)` 里同步更新 `camera.aspect`、`renderer.setSize(w, h, false)`、`renderer.setPixelRatio(...)`。
-- 小程序里 `getCanvasRect()` 通过 `createSelectorQuery().fields({node, rect, size})` 异步获取；`runtime.resize()` 会重新查询并更新事件桥的 rect 缓存。
+- 窗口尺寸变化（`wx.onWindowResize`）时运行时会**自动重测画布 rect** 并刷新 `PointerBridge` 的缓存（`autoResizeRect`，默认开），因此 `resize` 回调里读到的 `canvas.getBoundingClientRect()` / `clientWidth` 已是新值；异步绑定（小程序的选择器查询）稍后落地。
+- 小程序里 `getCanvasRect()` 通过 `createSelectorQuery().fields({node, rect, size})` 异步获取；`runtime.resize()` 会重新查询并更新事件桥的 rect 缓存——画布在窗口没变的情况下移动时，`resize()` 也会补发一次 `resize`。
 - 若基础库没有 `wx.onWindowResize`，`WindowInfoStore` 会告警，业务需主动 `await runtime.resize()`。
 - `safeArea` 在 `WindowInfo.safeArea` 中透出（若平台提供）。
+- 前后台切换会同步 `document.visibilityState` / `document.hidden` 并在 `document` 上派发 `visibilitychange`（three 的 `Timer.connect(document)` 依赖它重置 delta）。
 
 ## 6.5 包体、分包与高性能模式
 

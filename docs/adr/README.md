@@ -17,6 +17,8 @@
 | [0011](./0011-host-callback-slot-bridging.md) | 宿主回调槽位的访问器不得遮蔽桥接：getter 非派发期间恒回桥接函数 | Accepted |
 | [0012](./0012-host-data-property-boundary.md) | 宿主数据属性不得用 defineProperty 接管：src 按描述符分流 + 事件并行接线 + 有界轮询兜底 | Accepted |
 | [0013](./0013-object-url-data-uri.md) | 对象 URL 直接返回 `data:` URI：同步、无注册表、无落盘 | Accepted |
+| [0014](./0014-fetch-api-shims.md) | `Request` / `Headers` / `Response` 进作用域（不进 `GLOBAL_KEYS`），`fetch` 接受 Request | Accepted |
+| [0015](./0015-offscreen-canvas-identity-guard.md) | 离屏画布的 `createCanvas()` 兜底同样受上屏画布身份守卫保护 | Accepted |
 
 模板（新增 ADR 时复制）：
 

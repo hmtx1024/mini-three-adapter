@@ -122,7 +122,7 @@ export function createWeChatGameBinding(options: WeChatGameOptions = {}): Platfo
     imageFactory,
     getCanvasRect,
     createOffscreenCanvas: (width: number, height: number, type: ContextType) =>
-      createOffscreenCanvasRaw(wx, width, height, type, diagnostics),
+      createOffscreenCanvasRaw(wx, width, height, type, diagnostics, reservedCanvases),
     watchTouch: (handler: (event: TouchLikeEvent) => void): Disposer => watchWxTouch(wx, handler),
     watchVisibility: (handler) => watchWxVisibility(wx, handler),
     requestAnimationFrame: raf.request,
@@ -141,5 +141,8 @@ export type WeChatGameRuntimeOptions = WeChatGameOptions & RuntimeOptions;
 export function createWeChatGameRuntime(
   options: WeChatGameRuntimeOptions = {},
 ): Promise<MiniThreeRuntime> {
-  return createRuntime(() => createWeChatGameBinding(options), options);
+  // One Diagnostics for the binding (capability probe, image bridge) and the
+  // runtime, so `logLevel` / `reporter` apply to every warning.
+  const diagnostics = options.diagnostics ?? createDiagnostics(options.logLevel ?? 'warn', options.reporter);
+  return createRuntime(() => createWeChatGameBinding({ ...options, diagnostics }), { ...options, diagnostics });
 }

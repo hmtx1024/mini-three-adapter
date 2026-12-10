@@ -63,6 +63,8 @@
 | `URL` 构造 / 相对路径解析 | `MiniURL` | ✅ |
 | `TextEncoder` / `TextDecoder` / `atob` / `btoa` | `polyfills/text-encoding.ts` | ✅ |
 | `fetch` / `XMLHttpRequest` / `AbortController` | `wx.request` 桥接 | 🟡 单元级，真机网络待验证 |
+| `Request` / `Headers` / `Response` + `fetch(Request)` | `polyfills/network.ts` 的 `MiniRequest` / `MiniHeaders` / `MiniResponse`（[ADR-0014](./adr/0014-fetch-api-shims.md)） | ✅ 单元级；three r152+ `FileLoader` 的硬依赖，缺失时所有 loader 报 `Request is not defined` |
+| `AudioContext` | 宿主原生优先，其次 `wx.createWebAudioContext` 的构造器包装 | 🟡 单元级（`new AudioContext()` 可用） |
 | `requestAnimationFrame` / `cancelAnimationFrame` | `FrameScheduler` | ✅ |
 | `performance.now` | `wx.getPerformance` → `Date.now` 回退 | ✅ |
 | `getComputedStyle` / `matchMedia` / `screen` / `navigator` | 轻量模拟 | ⚠️ 仅够 three 使用，非完整实现 |
@@ -81,10 +83,10 @@
 | 类别 | 覆盖目标 | 状态 | 备注 |
 | --- | --- | --- | --- |
 | `controls_*` | OrbitControls / TrackballControls / TransformControls 的多指交互 | ⬜ 未回归 | 优先验证 pointerId、capture、`pointercancel` |
-| `loader_*` | GLTF / DRACO / KTX2 / OBJ / FBX | ⬜ 未回归 | 需配置 decoder 路径与分包 |
+| `loader_*` | GLTF / DRACO / KTX2 / OBJ / FBX | ⬜ 未回归 | `FileLoader` 的 Fetch API 依赖已补齐（ADR-0014）；**包内本地文件仍需业务侧 `wx.getFileSystemManager().readFile` + `loader.parse()`**（`wx.request` 不支持本地路径）。DRACO / KTX2 另需 Worker（`scope.Worker` 目前为 `undefined`） |
 | `postprocessing_*` | EffectComposer / bloom / SSAO | ⬜ 未回归 | 注意深度缓冲与 render target 尺寸 |
 | `animation_*` / `physics_*` | 骨骼动画 / wasm 物理 | ⬜ 未回归 | 涉及 wasm 资源预下载 |
-| 基础渲染 | `examples/wechat-minigame`、`wechat-miniprogram`、`h5` | ✅ 单元级 | 105 个 Vitest 用例覆盖画布、事件、作用域、插件 |
+| 基础渲染 | `examples/wechat-minigame`、`wechat-miniprogram`、`h5` | ✅ 单元级 | 138 个 Vitest 用例覆盖画布、事件、作用域、插件 |
 
 每回归一条，在本表追加：`场景 id | three 版本 | 基础库 | 设备 | 结果 | 失败原因 | 新增 polyfill`。
 
@@ -97,4 +99,6 @@
 5. 对象 URL 直接返回 `data:` URI，不是浏览器 `blob:`；若有库硬编码 `blob:` 前缀或期望可 `fetch` 的 URL，需要适配。
 6. Worker 分包、`.wasm.br`、iOS 高性能+ 需业务按 `mini-three-assets.json` 的 `gameJsonSuggestion` 自行配置，插件不直接改 `game.json`。
 7. 纹理请使用 PNG / JPEG。**WebP 在部分真机上无法解码**（`wx.createImage` 直接触发 `error`），这与适配层无关；`mini-three-adapter` 只会在 `wx.getImageInfo` 失败时给出指向格式的告警。
-8. 图片事件桥接依赖宿主投递事件。真正的 `load`/`error` 拿不到时（宿主三种入口全无，或接受了 `onload` 却永不调用），一律在 **2s** 内由 watchdog 给出终态：`complete` 为真则派发 `load`，否则派发 `error` 并 `warnOnce('image-events-timeout', …, { path, src })`。这意味着 >2s 才能解码完的网络大图会被判失败，包内纹理不受影响。宿主「触发时读属性」（ADR-0011）与「`src` 为数据属性」（ADR-0012）的形态由访问器恒回桥接与完全直通分别保证。对象 URL 现为 `data:` URI，数据属性宿主可直接加载（0.1.10 真机验证）。
+8. 图片事件桥接依赖宿主投递事件。真正的 `load`/`error` 拿不到时（宿主三种入口全无，或接受了 `onload` 却永不调用），一律在 **2s** 内由 watchdog 给出终态：`complete` 为真则派发 `load`，否则派发 `error` 并 `warnOnce('image-events-timeout', …, { path, src })`。这意味着 >2s 才能解码完的网络大图会被判失败，包内纹理不受影响。宿主「触发时读属性」（ADR-0011）与「`src` 为数据属性」（ADR-0012）的形态由访问器恒回桥接与完全直通分别保证。对象 URL 现为 `data:` URI，数据属性宿主可直接加载（0.1.10 真机验证）。`runtime.dispose()` 会清空所有未触发的 watchdog / 轮询定时器。
+9. `scope.Worker` 为 `undefined`（小游戏只有 `wx.createWorker(path)`），且 DRACO / KTX2 用 `URL.createObjectURL` 产生 `data:` worker 源——因此这两个 decoder 目前不可用，需要后续的 Worker shim。
+10. `MiniResponse` 没有流式 `body`，three `FileLoader` 的下载进度回调（依赖 `response.body.getReader()`）不会触发。

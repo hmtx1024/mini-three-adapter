@@ -15,6 +15,7 @@ export interface MockImage extends WxImage {
 export interface MockWx extends WxLike {
   __touch: TouchHandlers;
   __resize: Set<() => void>;
+  __visibility: { show?: () => void; hide?: () => void };
   __images: MockImage[];
   __canvases: WxCanvas[];
   __setSize(width: number, height: number): void;
@@ -76,6 +77,7 @@ function fakeImage(): MockImage {
 export function createMockWx(): MockWx {
   const touch: TouchHandlers = {};
   const resize = new Set<() => void>();
+  const visibility: { show?: () => void; hide?: () => void } = {};
   const images: MockImage[] = [];
   const canvases: WxCanvas[] = [];
   let width = 375;
@@ -83,6 +85,7 @@ export function createMockWx(): MockWx {
   const wx: MockWx = {
     __touch: touch,
     __resize: resize,
+    __visibility: visibility,
     __images: images,
     __canvases: canvases,
     __setSize(w: number, h: number) { width = w; height = h; },
@@ -112,10 +115,10 @@ export function createMockWx(): MockWx {
     offTouchMove: () => { touch.move = undefined; },
     offTouchEnd: () => { touch.end = undefined; },
     offTouchCancel: () => { touch.cancel = undefined; },
-    onShow: () => undefined,
-    onHide: () => undefined,
-    offShow: () => undefined,
-    offHide: () => undefined,
+    onShow: (listener) => { visibility.show = listener as () => void; },
+    onHide: (listener) => { visibility.hide = listener as () => void; },
+    offShow: () => { visibility.show = undefined; },
+    offHide: () => { visibility.hide = undefined; },
     getPerformance: () => ({ now: () => Date.now() }),
     triggerGC: () => undefined,
     request: (options) => {

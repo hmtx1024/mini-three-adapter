@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { detectCapabilities } from '../src/core/capabilities';
 import { createDiagnostics } from '../src/core/diagnostics';
-import { probeContext } from '../src/platforms/wechat-common';
+import { createOffscreenCanvasRaw, probeContext } from '../src/platforms/wechat-common';
 import { createWeChatGameBinding, resetScreenCanvasCache } from '../src/platforms/wechat-game';
 import type { WxCanvas } from '../src/platforms/wx-types';
 
@@ -120,6 +120,46 @@ describe('detectCapabilities', () => {
     );
     expect(caps.webgl2).toBe(true);
     expect(caps.webgl2Source).toBe('override');
+  });
+
+  it('does not probe WebGL1 once WebGL2 is confirmed', () => {
+    // A confirmed WebGL2 context implies WebGL1; a second probe only costs
+    // another offscreen canvas (+ context) at startup.
+    const probeContext = vi.fn(() => true);
+    const caps = detectCapabilities({ SDKVersion: '3.18.0' } as never, 'wechat-game', { probeContext });
+    expect(probeContext).toHaveBeenCalledTimes(1);
+    expect(probeContext).toHaveBeenCalledWith('webgl2');
+    expect(caps.webgl2).toBe(true);
+    expect(caps.webgl1).toBe(true);
+  });
+
+  it('still probes WebGL1 when WebGL2 is unavailable', () => {
+    const probeContext = vi.fn((type: string) => type === 'webgl');
+    const caps = detectCapabilities({ SDKVersion: '3.18.0' } as never, 'wechat-game', { probeContext });
+    expect(probeContext).toHaveBeenCalledTimes(2);
+    expect(caps.webgl2).toBe(false);
+    expect(caps.webgl1).toBe(true);
+  });
+});
+
+describe('createOffscreenCanvasRaw', () => {
+  it('refuses the on-screen canvas handed back by createCanvas()', () => {
+    // 没有 createOffscreenCanvas 的老基础库会兜底到 createCanvas()。宿主预置了
+    // GameGlobal.screencanvas 时「首次调用」尚未被消耗，兜底拿回的就是上屏画布：
+    // 把它当离屏画布发出去，后续 getContext 会把渲染器的上下文抢走。
+    const screen = fakeCanvas(['webgl2', '2d']);
+    const wx = { createCanvas: () => screen };
+    expect(() => createOffscreenCanvasRaw(wx as never, 8, 8, '2d', undefined, [screen]))
+      .toThrow(/on-screen canvas/);
+  });
+
+  it('still uses createCanvas() when it returns a canvas nobody reserved', () => {
+    const other = fakeCanvas(['2d']);
+    const wx = { createCanvas: () => other };
+    const reserved = fakeCanvas(['webgl2']);
+    expect(createOffscreenCanvasRaw(wx as never, 8, 16, '2d', undefined, [reserved])).toBe(other);
+    expect(other.width).toBe(8);
+    expect(other.height).toBe(16);
   });
 });
 

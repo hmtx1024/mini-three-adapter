@@ -52,7 +52,11 @@ export function detectCapabilities(
   };
 
   const probedWebgl2 = probe('webgl2');
-  const probedWebgl1 = probe('webgl');
+  // A confirmed WebGL2 context implies WebGL1, so probing again would only cost
+  // another offscreen canvas + context at startup — and, where the platform
+  // allows the fallback, another `createCanvas()` call. Probe WebGL1 only when
+  // WebGL2 came back negative.
+  const probedWebgl1 = probedWebgl2 === true ? null : probe('webgl');
   // An inconclusive probe must not be read as "unsupported": base libraries
   // report their WebGL2 support through the version number anyway.
   const webgl2 = probedWebgl2 ?? versionAtLeast(version, '2.20.0');

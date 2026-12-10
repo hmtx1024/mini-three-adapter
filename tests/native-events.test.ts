@@ -176,6 +176,28 @@ describe('browser runtime keeps the native event target', () => {
     expect(typeof extra.addEventListener).toBe('function');
     expect(typeof extra.dispatchEvent).toBe('function');
   });
+
+  it('removes the host resize listener when the runtime is disposed', async () => {
+    const host = globalThis as unknown as { window?: unknown };
+    const added: Array<[string, unknown]> = [];
+    const removed: Array<[string, unknown]> = [];
+    host.window = {
+      addEventListener: (type: string, listener: unknown) => { added.push([type, listener]); },
+      removeEventListener: (type: string, listener: unknown) => { removed.push([type, listener]); },
+    };
+    try {
+      const r = await createBrowserRuntime({
+        canvas: new MockNativeCanvas() as unknown as HTMLCanvasElement,
+        logLevel: 'silent',
+      });
+      expect(added.map(([type]) => type)).toContain('resize');
+      r.dispose();
+      // One leaked listener per runtime otherwise.
+      expect(removed).toEqual(added);
+    } finally {
+      delete host.window;
+    }
+  });
 });
 
 describe('mini game runtime keeps the shim behaviour', () => {

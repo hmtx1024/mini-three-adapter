@@ -168,6 +168,7 @@ export function createOffscreenCanvasRaw(
   height: number,
   type: ContextType,
   diagnostics?: Diagnostics,
+  reservedCanvases: readonly (WxCanvas | null | undefined)[] = [],
 ): WxCanvas {
   if (typeof wx.createOffscreenCanvas === 'function') {
     try {
@@ -185,6 +186,19 @@ export function createOffscreenCanvasRaw(
     throw new Error('[mini-three-adapter] no canvas creation API available');
   }
   const raw = wx.createCanvas();
+  // "After the first call" is only true when that first call was consumed. A
+  // host that seeded `GameGlobal.screencanvas` never consumed it, so this
+  // fallback can receive the ON-SCREEN canvas back — and a later getContext()
+  // on it would take the context away from the renderer (the same hazard
+  // ADR-0008 guards for capability probing). Identity is the only reliable
+  // judgement, so refuse instead of handing it out as an off-screen canvas.
+  if (isReserved(raw, reservedCanvases)) {
+    throw new Error(
+      '[mini-three-adapter] wx.createOffscreenCanvas is unavailable and wx.createCanvas() handed back the on-screen canvas. ' +
+        'Refusing to use it as an off-screen canvas (it would take the render context away from the renderer). ' +
+        'Upgrade the base library, or pass an explicit `canvas` so the first createCanvas() call is already consumed.',
+    );
+  }
   raw.width = width;
   raw.height = height;
   return raw;

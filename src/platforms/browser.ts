@@ -95,7 +95,13 @@ function createMockCanvas(width = 1, height = 1): WxCanvas {
   return canvas;
 }
 
-function browserWx(): WxLike {
+interface BrowserWx {
+  wx: WxLike;
+  /** Detach what `browserWx()` attached to the host (the `resize` listener). */
+  dispose(): void;
+}
+
+function browserWx(): BrowserWx {
   const host = globalThis as unknown as {
     window?: Window;
     document?: Document;
@@ -109,16 +115,16 @@ function browserWx(): WxLike {
       listener({ windowWidth: host.innerWidth ?? 1, windowHeight: host.innerHeight ?? 1 });
     }
   };
-  if (host.window && typeof host.window.addEventListener === 'function') {
-    host.window.addEventListener('resize', onResize);
-  }
+  const hostWindow = host.window;
+  const listensToHostResize = Boolean(hostWindow && typeof hostWindow.addEventListener === 'function');
+  if (listensToHostResize) hostWindow?.addEventListener('resize', onResize);
   const info = (): WxWindowInfo => ({
     windowWidth: host.innerWidth ?? host.document?.documentElement?.clientWidth ?? 1,
     windowHeight: host.innerHeight ?? host.document?.documentElement?.clientHeight ?? 1,
     pixelRatio: host.devicePixelRatio ?? 1,
   });
 
-  return {
+  const wx = {
     getWindowInfo: info,
     onWindowResize: (listener) => { resizeListeners.add(listener); },
     offWindowResize: (listener) => { resizeListeners.delete(listener); },
@@ -144,7 +150,20 @@ function browserWx(): WxLike {
         | ((url: string, init?: unknown) => Promise<unknown>)
         | undefined;
       if (!nativeFetch) { options.fail?.({ errMsg: 'fetch unavailable' }); return {}; }
-      void nativeFetch(String(options.url), { method: options.method, headers: options.header })
+      // `createFetch()` aborts through `task.abort()`; give it something real to
+      // abort. Only body shapes a native `fetch` understands are forwarded —
+      // anything else would be stringified into "[object Object]".
+      const controller = typeof AbortController === 'function' ? new AbortController() : undefined;
+      const data = options.data;
+      const body = typeof data === 'string' || data instanceof ArrayBuffer || ArrayBuffer.isView(data)
+        ? data
+        : undefined;
+      void nativeFetch(String(options.url), {
+        method: options.method,
+        headers: options.header,
+        body,
+        signal: controller?.signal,
+      })
         .then(async (response) => {
           const res = response as { status: number; headers: Headers; arrayBuffer(): Promise<ArrayBuffer> };
           const data = options.responseType === 'arraybuffer' ? await res.arrayBuffer() : await (response as Response).text();
@@ -153,13 +172,21 @@ function browserWx(): WxLike {
           options.success?.({ statusCode: res.status, data, header });
         })
         .catch((error: unknown) => options.fail?.({ errMsg: String(error) }));
-      return {};
+      return { abort: () => controller?.abort() };
     },
   } as WxLike;
+
+  return {
+    wx,
+    dispose() {
+      if (listensToHostResize) hostWindow?.removeEventListener('resize', onResize);
+      resizeListeners.clear();
+    },
+  };
 }
 
 export function createBrowserBinding(options: BrowserPlatformOptions = {}): PlatformBinding {
-  const wx = browserWx();
+  const { wx, dispose: disposeWx } = browserWx();
   const diagnostics = options.diagnostics ?? createDiagnostics('warn');
   const host = globalThis as unknown as {
     document?: Document;
@@ -231,12 +258,20 @@ export function createBrowserBinding(options: BrowserPlatformOptions = {}): Plat
       ? host.cancelAnimationFrame(id)
       : clearTimeout(id as unknown as ReturnType<typeof setTimeout>),
     now: () => host.performance?.now?.() ?? Date.now(),
-    dispose: () => diagnostics.debug('browser binding disposed'),
+    dispose: () => {
+      // The host `resize` listener was attached by `browserWx()`; leaving it in
+      // place leaks one listener per runtime.
+      disposeWx();
+      diagnostics.debug('browser binding disposed');
+    },
   };
 }
 
 export type BrowserRuntimeOptions = BrowserPlatformOptions & RuntimeOptions;
 
 export function createBrowserRuntime(options: BrowserRuntimeOptions = {}): Promise<MiniThreeRuntime> {
-  return createRuntime(() => createBrowserBinding(options), options);
+  // One Diagnostics for the binding (capability probe, image bridge) and the
+  // runtime, so `logLevel` / `reporter` apply to every warning.
+  const diagnostics = options.diagnostics ?? createDiagnostics(options.logLevel ?? 'warn', options.reporter);
+  return createRuntime(() => createBrowserBinding({ ...options, diagnostics }), { ...options, diagnostics });
 }
