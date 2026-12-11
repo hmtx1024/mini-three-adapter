@@ -5,7 +5,7 @@
 ```bash
 npm install              # 安装依赖
 npm run typecheck        # tsc --noEmit（strict）
-npm test                 # vitest run（161 例）
+npm test                 # vitest run（164 例）
 npm test -- --watch      # 观察模式
 npm run build            # tsup：dist/*.js + *.d.ts + sourcemap
 npm run check            # typecheck + test + build
@@ -23,7 +23,7 @@ TMP="$PWD/.tmp/vitest" TEMP="$PWD/.tmp/vitest" npm test
 | 文件 | 覆盖 |
 | --- | --- |
 | `tests/scope-rewrite.test.ts` | AST 重写：自由变量、局部遮蔽、对象键、成员属性、`typeof`、import/export、自定义访问器 |
-| `tests/polyfills.test.ts` | EventTarget/once/remove、PointerEvent、Blob/URL/base64、URL 解析、TextEncoder、fetch、AbortController、本地文件 fetch（宿主 `fail` 形态归一）、XHR 行内 / 监听器回调单发 |
+| `tests/polyfills.test.ts` | EventTarget/once/remove、PointerEvent、Blob/URL/base64、URL 解析、TextEncoder、fetch、AbortController、本地文件 fetch（宿主 `fail` 形态归一）、XHR 行内 / 监听器回调单发、`AbortSignal.any()` 组合与清理 |
 | `tests/runtime.test.ts` | 画布补丁、scope 隔离、上下文缓存、触摸桥、多指、installGlobals 可逆、resize/dispose、能力报告 |
 | `tests/plugin.test.ts` | 资产扫描、未解析资源、模块过滤、WebGPU 告警、manifest 输出 |
 | `tests/image-events.test.ts` | 图片事件宿主矩阵：可写描述符 / 仅原生 `addEventListener` / 仅 `wx.getImageInfo` / 三者皆无的 2s watchdog；真机形态（`onload` 读属性、`src` 为数据属性 + 写入副作用 + `defineProperty` 计数、空壳 `addEventListener`）；`complete` 与 `decode()` 的成功/失败语义；终态只派发一次；告警去重与宿主形状 payload（含 `src` 槽位） |
@@ -91,7 +91,7 @@ jobs:
 ### 9.5.1 发布前检查
 
 ```bash
-npm run check          # typecheck + 161 例测试 + tsup 构建
+npm run check          # typecheck + 164 例测试 + tsup 构建
 npm run release:check  # npm pack --dry-run --json，看将要发布的文件清单
 ```
 

@@ -19,6 +19,8 @@ import { MiniTextDecoder, MiniTextEncoder } from './text-encoding';
 /** The bits of an AbortSignal `fetch` needs; `MiniAbortSignal` and a host signal both fit. */
 export interface MiniAbortSignalLike {
   readonly aborted: boolean;
+  /** Abort reason, if the host / MiniAbortSignal exposes one. */
+  readonly reason?: unknown;
   addEventListener?(type: string, listener: () => void): void;
   removeEventListener?(type: string, listener: () => void): void;
 }
@@ -616,6 +618,31 @@ export class MiniAbortSignal extends MiniEventTarget {
   reason: unknown = undefined;
   throwIfAborted(): void {
     if (this.aborted) throw this.reason ?? new Error('Aborted');
+  }
+
+  /**
+   * `AbortSignal.any()` for three's `LoadingManager.abort()`. three r0.187
+   * only combines FileLoader's signal with the manager's when this exists.
+   */
+  static any(signals: MiniAbortSignalLike[]): MiniAbortSignal {
+    const controller = new MiniAbortController();
+    for (const signal of signals) {
+      if (signal.aborted) {
+        controller.abort(signal.reason);
+        return controller.signal;
+      }
+    }
+    const cleanups: Array<readonly [MiniAbortSignalLike, () => void]> = [];
+    const onAbort = (signal: MiniAbortSignalLike): void => {
+      for (const [other, off] of cleanups) other.removeEventListener?.('abort', off);
+      controller.abort(signal.reason);
+    };
+    for (const signal of signals) {
+      const listener = (): void => onAbort(signal);
+      cleanups.push([signal, listener]);
+      signal.addEventListener?.('abort', listener);
+    }
+    return controller.signal;
   }
 }
 

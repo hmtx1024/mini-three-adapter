@@ -17,9 +17,10 @@
 | [0011](./0011-host-callback-slot-bridging.md) | 宿主回调槽位的访问器不得遮蔽桥接：getter 非派发期间恒回桥接函数 | Accepted |
 | [0012](./0012-host-data-property-boundary.md) | 宿主数据属性不得用 defineProperty 接管：src 按描述符分流 + 事件并行接线 + 有界轮询兜底 | Accepted |
 | [0013](./0013-object-url-data-uri.md) | 对象 URL 直接返回 `data:` URI：同步、无注册表、无落盘 | Accepted |
-| [0014](./0014-fetch-api-shims.md) | `Request` / `Headers` / `Response` 进作用域（不进 `GLOBAL_KEYS`），`fetch` 接受 Request | Accepted |
+| [0014](./0014-fetch-api-shims.md) | `Request` / `Headers` / `Response` 进作用域（不进 `GLOBAL_KEYS`），`fetch` 接受 Request | Accepted（决策 4 由 0017 取代） |
 | [0015](./0015-offscreen-canvas-identity-guard.md) | 离屏画布的 `createCanvas()` 兜底同样受上屏画布身份守卫保护 | Accepted |
 | [0016](./0016-local-file-fetch.md) | 非网络 URL 经 `wx.getFileSystemManager().readFile` 读取（`fetchLocalFiles`，opt-in） | Accepted |
+| [0017](./0017-abortsignal-any.md) | `MiniAbortSignal.any()` 合并取消信号，`LoadingManager.abort()` 可中断 `FileLoader` | Accepted |
 
 模板（新增 ADR 时复制）：
 

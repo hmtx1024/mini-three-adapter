@@ -21,7 +21,7 @@
 
 ```bash
 npm run typecheck   # tsc --noEmit, strict + noUncheckedIndexedAccess
-npm test            # vitest run（单 fork，161 例）
+npm test            # vitest run（单 fork，164 例）
 npm run build       # tsup → dist/*.js + *.d.ts
 npm run check       # 以上全部
 ```

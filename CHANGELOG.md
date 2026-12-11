@@ -2,6 +2,22 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与语义化版本。
 
+## [0.1.15] - 2026-12-11
+
+0.1.14 的补丁：为 `MiniAbortSignal` 补上 Web 标准子集 `any()`，让 three 的 `LoadingManager.abort()` 能中断 `FileLoader`。**无破坏性变更**：`MiniAbortSignalLike` 只新增可选只读 `reason`，`MiniAbortSignal` 新增静态 `any()`。
+
+### Added
+
+- **`MiniAbortSignal.any()`（`AbortSignal.any` 的 Web 标准子集）**。three r0.187 的 `FileLoader` 只在 `typeof AbortSignal.any === 'function'` 时，才把 loader 自身的 `AbortController.signal` 与 `LoadingManager.abortController.signal` 合并；作用域里的 `AbortSignal` 指向 `MiniAbortSignal` 但没有静态 `any()`，条件为假，`LoadingManager.abort()` 只中止 manager 自己的 controller，在途 fetch 仍会完成并触发 `onLoad`。现在：任一输入 signal 已 abort → 返回的 signal 立即带同一 `reason`；任一输入后续 abort → 返回的 signal 同步 abort 并移除其余监听；空数组 → 返回永不 abort 的 signal。`MiniAbortSignalLike` 补可选只读 `reason`，`FileLoader.abort()` 等既有路径不变。
+
+### Tests
+
+- 用例从 161 增至 164：`tests/polyfills.test.ts` 覆盖 `MiniAbortSignal.any([])` 永不 abort、任一输入已 abort 时立即继承 `reason`、任一输入后续 abort 时同步传播并清理全部监听（含 `LoadingManager` / `FileLoader` 的 signal 合并形态）。
+
+### Docs
+
+- `docs/03`、`docs/04`、`docs/06`、`docs/11` 同步 `AbortSignal.any()` 与 `LoadingManager.abort()` 行为；新增 [ADR-0017](./docs/adr/0017-abortsignal-any.md)，并把 ADR-0014 的「不实现 `AbortSignal.any`」标记为已取代。
+
 ## [0.1.14] - 2026-12-11
 
 0.1.13 的补丁版本：包内文件错误提示与 XHR 重复回调。**无公开 API 签名变化**；`MiniXMLHttpRequest` 行内 `onerror` 从收到裸 `Error` 改为收到事件对象（保留 `error` / `message`），与 `onload` / `onabort` 的行内语义一致。

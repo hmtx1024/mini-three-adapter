@@ -63,6 +63,7 @@ const { startScene } = await import('./scene.js'); // scene.js 里才 import thr
 | `logLevel: 'silent'` / 自定义 `reporter` 下仍有能力探测、图片桥告警 | 平台层与 runtime 各自 `createDiagnostics` | 内置入口共享同一个实例；`RuntimeOptions.diagnostics` 可显式传入 |
 | 预置 `GameGlobal.screencanvas` + 无 `createOffscreenCanvas` 时 `document.createElement('canvas')` 抛错 | 离屏兜底调用的 `wx.createCanvas()` 交回了上屏画布，适配层拒绝把它当离屏画布发出去（[ADR-0015](./adr/0015-offscreen-canvas-identity-guard.md)） | 升级基础库，或显式传 `canvas` 让首次 `createCanvas()` 已被消耗。旧版本在这个组合下会静默把上屏画布当离屏画布用，症状是黑屏 |
 | XHR 文本响应里的中文变成乱码 | 旧实现把 wx 返回的字符串按 `charCodeAt & 255` 转字节再 UTF-8 解码 | 文本响应直接使用宿主字符串 |
+| `LoadingManager.abort()` 后 `FileLoader` 仍触发 `onLoad`，在途请求不中断 | three r0.187 只在 `typeof AbortSignal.any === 'function'` 时合并 `FileLoader` 与 `LoadingManager` 的 signal；作用域里的 `MiniAbortSignal` 没有静态 `any()`，条件为假 | `MiniAbortSignal.any()` 合并信号并传播 abort（已 abort 的输入立即继承 `reason`，后续 abort 同步传播并清理监听）；`FileLoader.abort()` 等既有路径不变（[ADR-0017](./adr/0017-abortsignal-any.md)） |
 
 深度缓冲补丁（应用层显式启用）：
 

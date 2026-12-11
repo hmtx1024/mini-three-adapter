@@ -62,7 +62,7 @@
 | `Blob` / `URL.createObjectURL` / `URL.revokeObjectURL` | 直接返回 `data:` URI（无注册表，`revoke` 为 no-op） | ✅ 真机验证（Android / 基础库 3.18.0，1.77 MB URI） |
 | `URL` 构造 / 相对路径解析 | `MiniURL` | ✅ |
 | `TextEncoder` / `TextDecoder` / `atob` / `btoa` | `polyfills/text-encoding.ts` | ✅ |
-| `fetch` / `XMLHttpRequest` / `AbortController` | `wx.request` 桥接；`fetchLocalFiles`（opt-in）让非网络 URL 走 `wx.getFileSystemManager().readFile`（[ADR-0016](./adr/0016-local-file-fetch.md)）；宿主 `fail` 形态归一，XHR 行内回调单次投递 | 🟡 网络待真机验证；本地文件错误归一与 XHR 回调单发已通过开发者工具 + Android 真机（2026-12-11，`three@0.187.0` / 基础库 `3.18.2`） |
+| `fetch` / `XMLHttpRequest` / `AbortController` / `AbortSignal.any()` | `wx.request` 桥接；`fetchLocalFiles`（opt-in）让非网络 URL 走 `wx.getFileSystemManager().readFile`（[ADR-0016](./adr/0016-local-file-fetch.md)）；宿主 `fail` 形态归一，XHR 行内回调单次投递；`MiniAbortSignal.any()` 合并信号，`LoadingManager.abort()` 可中断 `FileLoader`（[ADR-0017](./adr/0017-abortsignal-any.md)） | 🟡 网络待真机验证；本地文件错误归一、XHR 回调单发与 `LoadingManager.abort()` 已通过开发者工具 + Android 真机（2026-12-11，`three@0.187.0` / 基础库 `3.18.2`） |
 | `Request` / `Headers` / `Response` + `fetch(Request)` | `polyfills/network.ts` 的 `MiniRequest` / `MiniHeaders` / `MiniResponse`（[ADR-0014](./adr/0014-fetch-api-shims.md)） | ✅ 单元级；three r152+ `FileLoader` 的硬依赖，缺失时所有 loader 报 `Request is not defined` |
 | `AudioContext` | 宿主原生优先，其次 `wx.createWebAudioContext` 的构造器包装 | 🟡 单元级（`new AudioContext()` 可用） |
 | `requestAnimationFrame` / `cancelAnimationFrame` | `FrameScheduler` | ✅ |
@@ -86,7 +86,7 @@
 | `loader_*` | GLTF / DRACO / KTX2 / OBJ / FBX | ⬜ 未回归 | `FileLoader` 的 Fetch API 依赖已补齐（ADR-0014）；**包内本地文件**需显式开启 `fetchLocalFiles`（默认 `false`，ADR-0016），开启后 `loader.load('assets/a.glb')` 直接可用。DRACO / KTX2 另需 Worker（`scope.Worker` 目前为 `undefined`） |
 | `postprocessing_*` | EffectComposer / bloom / SSAO | ⬜ 未回归 | 注意深度缓冲与 render target 尺寸 |
 | `animation_*` / `physics_*` | 骨骼动画 / wasm 物理 | ⬜ 未回归 | 涉及 wasm 资源预下载 |
-| 基础渲染 | `examples/wechat-minigame`、`wechat-miniprogram`、`h5` | ✅ 单元级 | 161 个 Vitest 用例覆盖画布、事件、作用域、插件 |
+| 基础渲染 | `examples/wechat-minigame`、`wechat-miniprogram`、`h5` | ✅ 单元级 | 164 个 Vitest 用例覆盖画布、事件、作用域、插件 |
 
 每回归一条，在本表追加：`场景 id | three 版本 | 基础库 | 设备 | 结果 | 失败原因 | 新增 polyfill`。
 

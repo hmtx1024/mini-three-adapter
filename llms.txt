@@ -41,6 +41,7 @@
 - [ADR-0014 fetch API shims](./docs/adr/0014-fetch-api-shims.md)
 - [ADR-0015 offscreen canvas identity guard](./docs/adr/0015-offscreen-canvas-identity-guard.md)
 - [ADR-0016 local file fetch](./docs/adr/0016-local-file-fetch.md)
+- [ADR-0017 AbortSignal.any](./docs/adr/0017-abortsignal-any.md)
 
 ## Source entry points
 

@@ -9,6 +9,7 @@ import { MiniBlob, MiniURL, bytesToBase64, base64ToBytes, resolveUrl } from '../
 import { atob, btoa, MiniTextEncoder, MiniTextDecoder } from '../src/polyfills/text-encoding';
 import {
   MiniAbortController,
+  MiniAbortSignal,
   MiniHeaders,
   MiniRequest,
   MiniResponse,
@@ -134,6 +135,78 @@ describe('network', () => {
     controller.abort();
     expect(controller.signal.aborted).toBe(true);
     expect(count).toBe(1);
+  });
+
+  it('AbortSignal.any() stays pending for an empty list', () => {
+    const signal = MiniAbortSignal.any([]);
+    let aborts = 0;
+    signal.addEventListener('abort', () => { aborts++; });
+    expect(signal.aborted).toBe(false);
+    expect(aborts).toBe(0);
+  });
+
+  it('AbortSignal.any() adopts the reason of a signal that is already aborted', () => {
+    const done = new MiniAbortController();
+    const pending = new MiniAbortController();
+    const reason = new Error('stop');
+    done.abort(reason);
+    let pendingListeners = 0;
+    pending.signal.addEventListener('abort', () => { pendingListeners++; });
+
+    const signal = MiniAbortSignal.any([done.signal, pending.signal]);
+    expect(signal.aborted).toBe(true);
+    expect(signal.reason).toBe(reason);
+    expect(pendingListeners).toBe(0);
+  });
+
+  it('AbortSignal.any() mirrors FileLoader + LoadingManager cancellation', () => {
+    interface FakeSignal {
+      aborted: boolean;
+      reason: unknown;
+      listeners: number;
+      addEventListener(type: string, listener: () => void): void;
+      removeEventListener(type: string, listener: () => void): void;
+      abort(reason?: unknown): void;
+    }
+    const fake = (): FakeSignal => {
+      let listener: (() => void) | undefined;
+      const signal: FakeSignal = {
+        aborted: false,
+        reason: undefined,
+        get listeners(): number { return listener === undefined ? 0 : 1; },
+        addEventListener(type, next): void {
+          if (type === 'abort') listener = next;
+        },
+        removeEventListener(type, next): void {
+          if (type === 'abort' && listener === next) listener = undefined;
+        },
+        abort(reason?: unknown): void {
+          if (signal.aborted) return;
+          signal.aborted = true;
+          signal.reason = reason;
+          listener?.();
+        },
+      };
+      return signal;
+    };
+
+    const loader = fake();
+    const manager = fake();
+    const signal = MiniAbortSignal.any([loader, manager]);
+    let aborts = 0;
+    signal.addEventListener('abort', () => { aborts++; });
+
+    const reason = new Error('LoadingManager.abort');
+    manager.abort(reason);
+    expect(signal.aborted).toBe(true);
+    expect(signal.reason).toBe(reason);
+    expect(aborts).toBe(1);
+    // Both inputs, including the one that fired, are detached.
+    expect(loader.listeners).toBe(0);
+    expect(manager.listeners).toBe(0);
+
+    loader.abort();
+    expect(aborts).toBe(1);
   });
 
   it('keeps a text XHR response intact for non-ASCII payloads', () => {
